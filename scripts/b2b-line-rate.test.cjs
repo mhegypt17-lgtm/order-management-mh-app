@@ -315,6 +315,7 @@ function mountForm({ orderType = 'B2B', putStatus = 200, putBody = { order: {} }
       '@/lib/catalogue': catalogue,
       './WhatsAppShare': { default: () => null },
       './ImageLightbox': { default: () => null },
+      './AskInChatButton': { default: () => null },
     },
   })
   let tree

@@ -1,10 +1,22 @@
 'use client'
 
-import { useEffect, useRef, useState, useCallback } from 'react'
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import Link from 'next/link'
 import toast from 'react-hot-toast'
 import type { User } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { useVisibilityPoll } from '@/hooks/useVisibilityPoll'
+import {
+  ASK_IN_CHAT_EVENT,
+  activeMention,
+  encodeMentions,
+  filterOrders,
+  orderHref,
+  orderLabel,
+  parseChatText,
+  toPlainText,
+  type OrderRef,
+} from '@/lib/chatOrders'
 
 interface ChatMessage {
   id: string
@@ -27,21 +39,45 @@ const MENTION_LABELS: Record<string, string> = {
   branch: 'الفرع',
 }
 
-function renderMessageText(text: string) {
+function renderMentions(text: string, keyPrefix: string) {
   const parts = text.split(MENTION_RE)
   return parts.map((part, i) => {
     const key = part.slice(1).toLowerCase()
     if (MENTION_LABELS[key]) {
       return (
         <span
-          key={i}
+          key={`${keyPrefix}-${i}`}
           className="font-bold bg-yellow-200/70 text-gray-900 rounded px-0.5"
         >
           {part}
         </span>
       )
     }
-    return <span key={i}>{part}</span>
+    return <span key={`${keyPrefix}-${i}`}>{part}</span>
+  })
+}
+
+// Text with role @mentions highlighted and order mentions drawn as framed,
+// clickable chips (built from the stored token only — no lookup per chip).
+function renderMessageText(text: string, opts: { role: string; mine: boolean; onOpen: () => void }) {
+  return parseChatText(text).map((part, i) => {
+    if (part.type === 'text') return <span key={i}>{renderMentions(part.value, String(i))}</span>
+    return (
+      <Link
+        key={i}
+        href={orderHref(opts.role, part.id)}
+        onClick={opts.onOpen}
+        title="فتح الطلب"
+        className={`inline-flex items-center gap-1 align-middle mx-0.5 my-0.5 px-2 py-0.5 rounded-lg border text-xs font-semibold no-underline ${
+          opts.mine
+            ? 'bg-white/15 border-white/60 text-white hover:bg-white/25'
+            : 'bg-indigo-50 border-indigo-300 text-indigo-900 hover:bg-indigo-100'
+        }`}
+      >
+        <span aria-hidden>📦</span>
+        <span dir="auto">{orderLabel(part)}</span>
+      </Link>
+    )
   })
 }
 
@@ -55,6 +91,8 @@ interface ChatButtonProps {
 // user actually looks at the chat panel. This eliminates a per-user
 // background request every minute across every open tab.
 const MAX_MESSAGES = 200
+// Order list for the "#" picker is kept in memory this long, then re-read on the next "#".
+const ORDER_LIST_TTL_MS = 3 * 60_000
 const lastSeenKey = (userId: string) => `chat:lastSeen:${userId}`
 
 function formatTime(iso: string): string {
@@ -81,6 +119,16 @@ export default function ChatButton({ user }: ChatButtonProps) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
+  // "#" order picker: orders picked for this draft, the cached list, and picker UI state.
+  const [picked, setPicked] = useState<OrderRef[]>([])
+  const [caret, setCaret] = useState(0)
+  const [pickerOrders, setPickerOrders] = useState<OrderRef[]>([])
+  const [pickerState, setPickerState] = useState<'idle' | 'loading' | 'error'>('idle')
+  const [pickerIdx, setPickerIdx] = useState(0)
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null)
+  const ordersLoadedAtRef = useRef(0)
+  const ordersInflightRef = useRef(false)
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const [lastSeen, setLastSeen] = useState<number>(() => {
     if (typeof window === 'undefined') return 0
     const v = window.localStorage.getItem(lastSeenKey(user.id))
@@ -126,7 +174,7 @@ export default function ChatButton({ user }: ChatButtonProps) {
         if (notable.length > 0) {
           const top = notable[notable.length - 1]
           const mentioned = top.mentions?.includes(userRoleRef.current)
-          toast(`${mentioned ? '📣' : '💬'} ${top.author}: ${top.text.slice(0, 60)}`, {
+          toast(`${mentioned ? '📣' : '💬'} ${top.author}: ${toPlainText(top.text).slice(0, 60)}`, {
             duration: 4000,
             style: { textAlign: 'right', direction: 'rtl' },
           })
@@ -229,7 +277,9 @@ export default function ChatButton({ user }: ChatButtonProps) {
   const sendMessage = async () => {
     const value = text.trim()
     if (!value) return
-    if (value.length > 1000) {
+    // Picked orders become tokens only on send; the composer shows the short "#no".
+    const outgoing = encodeMentions(value, picked)
+    if (outgoing.length > 1000) {
       toast.error('الرسالة طويلة جداً')
       return
     }
@@ -241,7 +291,7 @@ export default function ChatButton({ user }: ChatButtonProps) {
         body: JSON.stringify({
           role: user.role,
           author: user.name,
-          text: value,
+          text: outgoing,
           replyToId: replyTo?.id,
         }),
       })
@@ -253,6 +303,8 @@ export default function ChatButton({ user }: ChatButtonProps) {
       setMessages((prev) => [...prev, data.message])
       knownIdsRef.current.add(data.message.id)
       setText('')
+      setPicked([])
+      setCaret(0)
       setReplyTo(null)
     } catch (e: any) {
       toast.error(e?.message || 'تعذر إرسال الرسالة')
@@ -260,6 +312,77 @@ export default function ChatButton({ user }: ChatButtonProps) {
       setSending(false)
     }
   }
+
+  // ── "#" order picker ───────────────────────────────────────────────
+  const mention = useMemo(() => {
+    const m = activeMention(text, caret, picked.map((p) => p.no))
+    return m && m.start !== dismissedAt ? m : null
+  }, [text, caret, dismissedAt, picked])
+  const pickerResults = useMemo(() => (mention ? filterOrders(pickerOrders, mention.query) : []), [mention, pickerOrders])
+
+  // Read today's/yesterday's orders the first time "#" is typed (and again after a few minutes), never on open or on a timer.
+  const loadPickerOrders = useCallback(async () => {
+    if (ordersInflightRef.current) return
+    if (ordersLoadedAtRef.current && Date.now() - ordersLoadedAtRef.current < ORDER_LIST_TTL_MS) return
+    ordersInflightRef.current = true
+    setPickerState('loading')
+    try {
+      const res = await fetch('/api/chat/orders', { cache: 'no-store' })
+      if (!res.ok) throw new Error('failed')
+      const data = await res.json()
+      setPickerOrders(Array.isArray(data.orders) ? data.orders : [])
+      ordersLoadedAtRef.current = Date.now()
+      setPickerState('idle')
+    } catch {
+      setPickerState('error')
+    } finally {
+      ordersInflightRef.current = false
+    }
+  }, [])
+
+  const hasMention = mention != null
+  useEffect(() => {
+    if (hasMention) void loadPickerOrders()
+  }, [hasMention, loadPickerOrders])
+  useEffect(() => setPickerIdx(0), [mention?.query])
+
+  const putCaret = (pos: number) => {
+    setCaret(pos)
+    window.setTimeout(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(pos, pos)
+    }, 0)
+  }
+
+  const pickOrder = (ref: OrderRef) => {
+    if (!mention) return
+    const insert = `#${ref.no} `
+    const next = text.slice(0, mention.start) + insert + text.slice(caret)
+    setText(next)
+    setPicked((prev) => (prev.some((p) => p.id === ref.id) ? prev : [...prev, ref]))
+    putCaret(mention.start + insert.length)
+  }
+
+  // "Ask in chat" buttons on the order pages: open the chat with that order already mentioned.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const ref = (e as CustomEvent<OrderRef>).detail
+      if (!ref || !ref.id || !ref.no) return
+      setOpen(true)
+      setPicked((prev) => (prev.some((p) => p.id === ref.id) ? prev : [...prev, ref]))
+      setText((prev) => {
+        const next = `${prev}${prev && !/\s$/.test(prev) ? ' ' : ''}#${ref.no} `
+        window.setTimeout(() => putCaret(next.length), 60)
+        return next
+      })
+    }
+    window.addEventListener(ASK_IN_CHAT_EVENT, onAsk)
+    return () => window.removeEventListener(ASK_IN_CHAT_EVENT, onAsk)
+    // putCaret only touches state setters and a ref
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // IME composition guard — Arabic keyboards (especially with
@@ -269,6 +392,29 @@ export default function ChatButton({ user }: ChatButtonProps) {
     // the message. `keyCode === 229` is the legacy signal some browsers
     // still emit while composing.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
+    // While the order picker is open, the arrows/Enter/Tab/Escape drive it instead of sending.
+    if (mention && pickerResults.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setPickerIdx((i) => (i + 1) % pickerResults.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setPickerIdx((i) => (i - 1 + pickerResults.length) % pickerResults.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        pickOrder(pickerResults[Math.min(pickerIdx, pickerResults.length - 1)])
+        return
+      }
+    }
+    if (mention && e.key === 'Escape') {
+      e.preventDefault()
+      setDismissedAt(mention.start)
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       sendMessage()
@@ -372,11 +518,11 @@ export default function ChatButton({ user }: ChatButtonProps) {
                           }`}
                         >
                           <span className="font-bold">{m.replyToAuthor}: </span>
-                          {m.replyToText}
+                          {toPlainText(m.replyToText || '')}
                         </div>
                       )}
                       <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
-                        {renderMessageText(m.text)}
+                        {renderMessageText(m.text, { role: user.role, mine, onOpen: () => setOpen(false) })}
                       </p>
                       <div
                         className={`text-[10px] mt-1 ${mine ? 'text-red-100' : 'text-gray-400'}`}
@@ -409,7 +555,7 @@ export default function ChatButton({ user }: ChatButtonProps) {
             >
               <div className="text-[11px] text-gray-600 truncate">
                 <span className="font-bold">الرد على {replyTo.author}: </span>
-                {replyTo.text.slice(0, 60)}
+                {toPlainText(replyTo.text).slice(0, 60)}
               </div>
               <button
                 type="button"
@@ -423,13 +569,56 @@ export default function ChatButton({ user }: ChatButtonProps) {
           )}
 
           {/* Composer */}
-          <div className="border-t border-gray-200 p-3 bg-white rounded-b-xl">
+          <div className="border-t border-gray-200 p-3 bg-white rounded-b-xl relative">
+            {mention && (
+              <div
+                className="absolute bottom-full right-3 left-3 mb-1 bg-white border border-gray-300 rounded-lg shadow-xl max-h-56 overflow-y-auto z-10"
+                role="listbox"
+              >
+                {pickerState === 'loading' && pickerOrders.length === 0 && (
+                  <div className="px-3 py-2 text-xs text-gray-500">⏳ جاري تحميل طلبات اليوم والأمس...</div>
+                )}
+                {pickerState === 'error' && (
+                  <div className="px-3 py-2 text-xs text-red-700">
+                    تعذر تحميل الطلبات.{' '}
+                    <button type="button" className="underline" onClick={() => { ordersLoadedAtRef.current = 0; void loadPickerOrders() }}>
+                      إعادة المحاولة
+                    </button>
+                  </div>
+                )}
+                {pickerState !== 'loading' && pickerState !== 'error' && pickerResults.length === 0 && (
+                  <div className="px-3 py-2 text-xs text-gray-500">لا توجد طلبات مطابقة من اليوم أو الأمس</div>
+                )}
+                {pickerResults.map((o, i) => (
+                  <button
+                    key={o.id}
+                    type="button"
+                    role="option"
+                    aria-selected={i === pickerIdx}
+                    // mousedown, so the textarea keeps focus and the choice lands before any blur
+                    onMouseDown={(e) => { e.preventDefault(); pickOrder(o) }}
+                    onMouseEnter={() => setPickerIdx(i)}
+                    className={`w-full text-right px-3 py-2 text-sm flex items-center gap-2 ${i === pickerIdx ? 'bg-indigo-50' : 'hover:bg-gray-50'}`}
+                  >
+                    <span aria-hidden>📦</span>
+                    <span className="font-semibold text-gray-900 truncate" dir="auto">{o.name || '—'}</span>
+                    <span className="text-xs text-gray-500 mr-auto" dir="ltr">{o.no}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="flex gap-2 items-end">
               <textarea
+                ref={textareaRef}
                 value={text}
-                onChange={(e) => setText(e.target.value)}
+                onChange={(e) => {
+                  setText(e.target.value)
+                  setCaret(e.target.selectionStart ?? e.target.value.length)
+                }}
+                onKeyUp={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+                onClick={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
                 onKeyDown={handleKeyDown}
-                placeholder="اكتب رسالتك... (Enter للإرسال، Shift+Enter لسطر جديد)"
+                placeholder="اكتب رسالتك... (# لذكر طلب من اليوم/الأمس · Enter للإرسال)"
                 rows={2}
                 maxLength={1000}
                 className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm resize-none focus:outline-none focus:ring-2 focus:ring-red-500"

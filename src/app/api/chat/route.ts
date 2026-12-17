@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabase } from '@/lib/supabase'
+import { toPlainText } from '@/lib/chatOrders'
 
 // Always run fresh — chat must never be cached.
 export const dynamic = 'force-dynamic'
@@ -105,10 +106,12 @@ export async function POST(req: NextRequest) {
       if (parent) {
         resolvedReplyToId = parent.id
         replyToAuthor = parent.author
+        // Order mentions become "name: no" first so the snippet never cuts a token in half.
+        const parentPlain = toPlainText(parent.text)
         replyToText =
-          parent.text.length > REPLY_SNIPPET_LEN
-            ? `${parent.text.slice(0, REPLY_SNIPPET_LEN)}…`
-            : parent.text
+          parentPlain.length > REPLY_SNIPPET_LEN
+            ? `${parentPlain.slice(0, REPLY_SNIPPET_LEN)}…`
+            : parentPlain
       }
     }
 

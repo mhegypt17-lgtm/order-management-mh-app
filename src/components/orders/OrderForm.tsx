@@ -22,6 +22,7 @@ import {
 } from '@/lib/catalogue'
 import WhatsAppShare from './WhatsAppShare'
 import ImageLightbox from './ImageLightbox'
+import AskInChatButton from './AskInChatButton'
 
 type Product = {
   id: string
@@ -2696,6 +2697,11 @@ export default function OrderForm({ mode, orderId }: Props) {
 
     {mode === 'edit' && loadedOrderInfo && (
       <div className="mt-4">
+        {orderId && (
+          <div className="mb-3">
+            <AskInChatButton orderId={orderId} orderNo={loadedOrderInfo.appOrderNo} customerName={form.customerName} />
+          </div>
+        )}
         <WhatsAppShare
           appOrderNo={loadedOrderInfo.appOrderNo}
           orderDate={form.orderDate}

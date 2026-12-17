@@ -182,6 +182,24 @@ Saves before the order is ready, or with no line change, are not flagged. Origin
 order 131126online1 (a quantity raised after the branch issued the receipt).
 Logic: `src/lib/lateEdit.ts`. Tests: `node --test scripts/late-edit-alert.test.cjs`.
 
+### Order mentions in the chat
+
+Typing `#` in the chat composer opens a picker of today's and yesterday's orders
+(Cairo date); typing filters by customer name or order number. Choosing one
+inserts `#<orderNo>`; on send it is stored in the message text as
+`[[order:<id>|<orderNo>|<customerName>]]`, so the `chat_messages` table does not
+change. Messages draw it as a framed chip "عماد كار: 121226online1" that opens
+the order (`/orders/<id>` for CS/admin, `/branch/<id>` for the branch). The chip
+is built from the token alone, so showing messages makes no order reads.
+The only new read is `GET /api/chat/orders` (id, order number, customer name),
+requested the first time `#` is typed and cached in the browser for 3 minutes;
+nothing loads when the chat opens or on a timer. Toasts and reply quotes show the
+readable text, never the raw token. A chip for a deleted order opens the normal
+"not found" order page. **"💬 اسأل في المحادثة"** on the CS order page and the
+branch order page opens the chat with that order already mentioned (a browser
+event, no request until the message is sent). Logic: `src/lib/chatOrders.ts`.
+Tests: `node --test scripts/chat-order-mentions.test.cjs`.
+
 ### Complaint notifications (branch)
 
 For branch users, complaint notifications (new ticket, SLA breach, new comment)

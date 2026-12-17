@@ -10,6 +10,7 @@ import { useDiscountCodeInfo, describeDiscountBrief } from '@/lib/discountCodeIn
 import { reconcileItems, describeCsChange, draftFromItem, type CsLineChange } from '@/lib/branchItemSync'
 import { formatAreaName } from '@/lib/addressArea'
 import DeliveryDispatchShare from '@/components/orders/DeliveryDispatchShare'
+import AskInChatButton from '@/components/orders/AskInChatButton'
 import ImageLightbox from '@/components/orders/ImageLightbox'
 import type { CSAttachment } from '@/lib/omsData'
 
@@ -554,7 +555,10 @@ export default function BranchOrderDetailPage() {
           <h1 className="text-3xl font-bold text-gray-900" dir="ltr">🚚 {order.appOrderNo}</h1>
           <p className="text-gray-600 mt-1">تفاصيل الطلب للفرع</p>
         </div>
-        <span className={`px-3 py-1 rounded-full text-sm font-semibold ${statusClass}`}>{deliveryStatus}</span>
+        <div className="flex flex-col items-end gap-2">
+          <span className={`px-3 py-1 rounded-full text-sm font-semibold ${statusClass}`}>{deliveryStatus}</span>
+          <AskInChatButton orderId={order.id} orderNo={order.appOrderNo} customerName={order.customer?.customerName} />
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
