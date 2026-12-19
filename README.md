@@ -222,6 +222,19 @@ The route reads the month's deliveries (3 small columns) and then only those
 orders, so there is no extra egress. Tests (mocked, fixed clock, no database
 writes): `node --test scripts/targeted-stats-delivery-month.test.cjs`.
 
+**Date filter:** `GET /api/products/targeted-stats?from=YYYY-MM-DD&to=YYYY-MM-DD`
+(no params = current month). The CS reports page and the admin dashboard pass
+their date filter, so e.g. October's achievement is one date selection away. The
+monthly goal applies once per month when the window starts on the 1st (so a
+whole month, the month so far, or several whole months); a window starting
+mid-month shows units without a goal. Windows are capped at ~13 months. The
+reads are now paged (a multi-month window passes PostgREST's 1000-row cap) and
+targeted items are read per delivered order instead of lifetime per product,
+which also removes a latent truncation (562 items today, would pass 1000 later).
+The call log (سجل المكالمات) has an employee filter and the tasks page has
+employee + date (created / due) filters; both filter rows already loaded, so no
+extra requests. Tests: `node --test scripts/report-filters.test.cjs`.
+
 ### Order save safety
 
 A full order save must carry its item list: a save with no items (or none that

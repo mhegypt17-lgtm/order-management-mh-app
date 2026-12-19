@@ -5,6 +5,7 @@ import { useAuthStore } from '@/lib/auth'
 import toast from 'react-hot-toast'
 import { TaskRecord, OrderRecord } from '@/lib/omsData'
 import { formatCairoDate } from '@/lib/cairoTime'
+import { cairoDay, distinctSorted, inDateRange } from '@/lib/listFilters'
 
 const AGENTS = ['رنا', 'مى', 'ميرنا', 'أمل'] as const
 const STATUSES = ['جديدة', 'قيد الإنجاز', 'مكتملة', 'معلقة'] as const
@@ -26,6 +27,12 @@ export default function TasksPage() {
   const [priority, setPriority] = useState<typeof PRIORITIES[number]>('متوسطة')
   const [dueDate, setDueDate] = useState('')
   const [statusFilter, setStatusFilter] = useState<string>('')
+  // Date + agent filters (client-side on the loaded tasks). The date can be the
+  // day the task was created or its due date.
+  const [agentFilter, setAgentFilter] = useState('')
+  const [dateBasis, setDateBasis] = useState<'createdAt' | 'dueDate'>('createdAt')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
 
   // Load tasks and orders
   useEffect(() => {
@@ -156,16 +163,25 @@ export default function TasksPage() {
     }
   }
 
+  // Agent + date first; the status cards below count what these filters leave, and the status buttons narrow further.
+  const scopedTasks = tasks.filter(
+    (t) =>
+      (!agentFilter || t.assignedTo === agentFilter) &&
+      inDateRange(cairoDay(dateBasis === 'dueDate' ? t.dueDate : t.createdAt), dateFrom, dateTo),
+  )
+  const agentOptions = distinctSorted([...AGENTS, ...tasks.map((t) => t.assignedTo)])
+  const filtersActive = !!(agentFilter || dateFrom || dateTo)
+
   const filteredTasks = statusFilter
-    ? tasks.filter(t => t.status === statusFilter)
-    : tasks
+    ? scopedTasks.filter(t => t.status === statusFilter)
+    : scopedTasks
 
   const taskStats = {
-    total: tasks.length,
-    new: tasks.filter(t => t.status === 'جديدة').length,
-    inProgress: tasks.filter(t => t.status === 'قيد الإنجاز').length,
-    completed: tasks.filter(t => t.status === 'مكتملة').length,
-    pending: tasks.filter(t => t.status === 'معلقة').length,
+    total: scopedTasks.length,
+    new: scopedTasks.filter(t => t.status === 'جديدة').length,
+    inProgress: scopedTasks.filter(t => t.status === 'قيد الإنجاز').length,
+    completed: scopedTasks.filter(t => t.status === 'مكتملة').length,
+    pending: scopedTasks.filter(t => t.status === 'معلقة').length,
   }
 
   if (loading) {
@@ -360,6 +376,60 @@ export default function TasksPage() {
         )}
 
         {/* Filters */}
+        <div className="bg-white rounded-lg shadow p-3 mb-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+          <label className="block text-xs font-medium text-gray-600">
+            الموظف
+            <select
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}
+              className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="">الكل</option>
+              {agentOptions.map((a) => (
+                <option key={a} value={a}>{a}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-gray-600">
+            التاريخ حسب
+            <select
+              value={dateBasis}
+              onChange={(e) => setDateBasis(e.target.value as 'createdAt' | 'dueDate')}
+              className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
+            >
+              <option value="createdAt">تاريخ الإنشاء</option>
+              <option value="dueDate">تاريخ الاستحقاق</option>
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-gray-600">
+            من تاريخ
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm"
+            />
+          </label>
+          <label className="block text-xs font-medium text-gray-600">
+            إلى تاريخ
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="mt-1 w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm"
+            />
+          </label>
+          {filtersActive && (
+            <button
+              type="button"
+              onClick={() => { setAgentFilter(''); setDateFrom(''); setDateTo('') }}
+              className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-sm text-gray-700"
+            >
+              مسح الفلاتر
+            </button>
+          )}
+        </div>
+
         <div className="flex gap-2 mb-6 flex-wrap">
           <button
             onClick={() => setStatusFilter('')}
@@ -389,7 +459,7 @@ export default function TasksPage() {
         {/* Tasks List */}
         {filteredTasks.length === 0 ? (
           <div className="bg-white rounded-lg shadow p-8 text-center">
-            <p className="text-gray-600">لا توجد مهام في الوقت الحالي</p>
+            <p className="text-gray-600">{filtersActive || statusFilter ? 'لا توجد مهام مطابقة للفلاتر' : 'لا توجد مهام في الوقت الحالي'}</p>
           </div>
         ) : (
           <div className="grid gap-4">

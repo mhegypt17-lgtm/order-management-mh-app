@@ -9,6 +9,7 @@ import {
   cairoFirstDayOfMonth,
   formatCairoDateTime,
 } from '@/lib/cairoTime'
+import { distinctSorted } from '@/lib/listFilters'
 
 interface CallLog {
   id: string
@@ -42,6 +43,7 @@ export default function CallLogsPage() {
   const [from, setFrom] = useState(cairoFirstDayOfMonth())
   const [to, setTo] = useState(cairoDateString())
   const [q, setQ] = useState('')
+  const [agent, setAgent] = useState('')
   const [draft, setDraft] = useState(emptyDraft())
   const [saving, setSaving] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -152,10 +154,14 @@ export default function CallLogsPage() {
     }
   }
 
+  // Agent filter works on the rows already loaded for the date range (no extra request).
+  const agents = useMemo(() => distinctSorted([...logs.map((l) => l.loggedBy), agent]), [logs, agent])
+  const visibleLogs = useMemo(() => (agent ? logs.filter((l) => (l.loggedBy || '').trim() === agent) : logs), [logs, agent])
+
   const totalToday = useMemo(() => {
     const today = cairoDateString()
-    return logs.filter((l) => l.callDate === today).length
-  }, [logs])
+    return visibleLogs.filter((l) => l.callDate === today).length
+  }, [visibleLogs])
 
   return (
     <div className="p-4 md:p-6 max-w-6xl mx-auto" dir="rtl">
@@ -166,7 +172,7 @@ export default function CallLogsPage() {
             مكالمات اليوم: <span className="font-bold">{totalToday}</span>
           </div>
           <div className="px-3 py-1.5 bg-gray-100 text-gray-800 rounded-lg">
-            إجمالي معروض: <span className="font-bold">{logs.length}</span>
+            إجمالي معروض: <span className="font-bold">{visibleLogs.length}</span>
           </div>
         </div>
       </div>
@@ -266,7 +272,7 @@ export default function CallLogsPage() {
       </form>
 
       {/* Filters */}
-      <div className="bg-white rounded-xl shadow p-4 mb-4 grid grid-cols-1 md:grid-cols-4 gap-3">
+      <div className="bg-white rounded-xl shadow p-4 mb-4 grid grid-cols-1 md:grid-cols-5 gap-3">
         <div>
           <label className="block text-xs font-medium text-gray-600 mb-1">من تاريخ</label>
           <input
@@ -285,6 +291,19 @@ export default function CallLogsPage() {
             className="w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm"
           />
         </div>
+        <div>
+          <label className="block text-xs font-medium text-gray-600 mb-1">الموظف</label>
+          <select
+            value={agent}
+            onChange={(e) => setAgent(e.target.value)}
+            className="w-full px-2 py-1.5 border border-gray-300 rounded-lg text-sm bg-white"
+          >
+            <option value="">الكل</option>
+            {agents.map((a) => (
+              <option key={a} value={a}>{a}</option>
+            ))}
+          </select>
+        </div>
         <div className="md:col-span-2">
           <label className="block text-xs font-medium text-gray-600 mb-1">بحث (هاتف / اسم / بريد)</label>
           <input
@@ -300,12 +319,12 @@ export default function CallLogsPage() {
       {/* Logs list */}
       <div className="bg-white rounded-xl shadow overflow-hidden">
         {loading && <div className="p-8 text-center text-gray-500">⏳ جاري التحميل...</div>}
-        {!loading && logs.length === 0 && (
+        {!loading && visibleLogs.length === 0 && (
           <div className="p-8 text-center text-gray-500">لا توجد مكالمات في الفترة / البحث المحدد</div>
         )}
-        {!loading && logs.length > 0 && (
+        {!loading && visibleLogs.length > 0 && (
           <ul className="divide-y divide-gray-100">
-            {logs.map((row) => {
+            {visibleLogs.map((row) => {
               const isEditing = editingId === row.id
               return (
                 <li key={row.id} className="p-3 md:p-4 hover:bg-gray-50">

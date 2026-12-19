@@ -164,12 +164,19 @@ export default function ReportsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateFrom, dateTo])
 
+  // Targeted products follow the page's date filter (by delivery date). A month
+  // picked from the first day gets its monthly goal; other windows show units only.
   useEffect(() => {
+    let cancelled = false
     const loadTargeted = async () => {
       try {
-        const res = await fetch('/api/products/targeted-stats?scope=admin')
-        if (!res.ok) return
+        const qs = new URLSearchParams({ scope: 'admin' })
+        if (dateFrom) qs.set('from', dateFrom)
+        if (dateTo) qs.set('to', dateTo)
+        const res = await fetch(`/api/products/targeted-stats?${qs.toString()}`)
+        if (!res.ok || cancelled) return
         const data = await res.json()
+        if (cancelled) return
         setTargetedStats({
           monthLabel: data.monthLabel || '',
           totalUnits: Number(data.totalUnits) || 0,
@@ -186,7 +193,10 @@ export default function ReportsPage() {
       }
     }
     loadTargeted()
-  }, [])
+    return () => {
+      cancelled = true
+    }
+  }, [dateFrom, dateTo])
 
   const catalogueFilteredOrders = useMemo(() => {
     if (catalogueFilter === 'all') return orders
@@ -384,7 +394,7 @@ export default function ReportsPage() {
         <div className="flex items-center justify-between gap-2 flex-wrap">
           <div>
             <h2 className="font-bold text-gray-900">🎯 المنتجات المستهدفة</h2>
-            <p className="text-xs text-gray-500">وحدات مباعة هذا الشهر · تُحتسب في شهر تاريخ التوصيل (تم التوصيل)</p>
+            <p className="text-xs text-gray-500">وحدات مباعة في الفترة المحددة (فلتر التاريخ أدناه) · تُحتسب بتاريخ التوصيل (تم التوصيل)</p>
           </div>
           <span className="px-3 py-1 rounded-full text-sm font-bold bg-amber-500 text-white">
             {targetedStats.monthlyGoal > 0

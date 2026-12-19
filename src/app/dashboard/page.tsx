@@ -172,7 +172,10 @@ export default function DashboardPage() {
       }
 
       try {
-        const tRes = await fetch('/api/products/targeted-stats?scope=admin')
+        const tQs = new URLSearchParams({ scope: 'admin' })
+        if (dateFrom) tQs.set('from', dateFrom)
+        if (dateTo) tQs.set('to', dateTo)
+        const tRes = await fetch(`/api/products/targeted-stats?${tQs.toString()}`)
         const tData = await tRes.json()
         setTargetedStats({
           monthLabel: String(tData?.monthLabel || ''),
@@ -594,7 +597,7 @@ export default function DashboardPage() {
         <KpiCard title="عملاء بحالة تحذير" value={customerStatusStats.warning.toLocaleString()} tone="orange" subtitle="بحاجة للمتابعة" />
         <KpiCard title="عملاء موقوفون" value={customerStatusStats.suspended.toLocaleString()} tone="red" subtitle="احتيال / مشاكل كبرى" />
         <KpiCard
-          title="🎯 وحدات مستهدفة (هذا الشهر)"
+          title="🎯 وحدات مستهدفة (الفترة المحددة)"
           value={
             targetedStats.monthlyGoal > 0
               ? `${targetedStats.totalUnits.toLocaleString()} / ${targetedStats.monthlyGoal.toLocaleString()}`
@@ -645,7 +648,7 @@ export default function DashboardPage() {
           </div>
         )}
         {targetedStats.perAgent.length === 0 ? (
-          <p className="text-sm text-gray-500">لا توجد مبيعات للمنتجات المستهدفة خلال هذا الشهر بعد.</p>
+          <p className="text-sm text-gray-500">لا توجد مبيعات للمنتجات المستهدفة خلال هذه الفترة.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[360px] text-sm">
