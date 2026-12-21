@@ -264,6 +264,7 @@ function makeDb(tables, { missing = [], failUpdate = [] } = {}) {
         neq(c, v) { filters.push((r) => r[c] !== v); return q },
         gte(c, v) { filters.push((r) => r[c] >= v); return q },
         gt(c, v) { filters.push((r) => r[c] > v); return q },
+        lt(c, v) { filters.push((r) => r[c] < v); return q },
         not(c) { filters.push((r) => r[c] !== null && r[c] !== undefined); return q },
         in(c, vals) { filters.push((r) => vals.includes(r[c])); return q },
         order(c, o) { orders.push([c, o && o.ascending === false ? -1 : 1]); return q },
@@ -329,7 +330,7 @@ test('Queue API: lists inactive customers with limited fields; service lane firs
   assert.deepEqual(plain(res.service.map((c) => c.id)), ['c3'])
   assert.deepEqual(plain(res.winback.map((c) => c.id)), ['c1', 'c2'])
   const c1 = res.winback[0]
-  assert.deepEqual(plain(Object.keys(c1).sort()), ['bucket', 'complaints', 'days', 'id', 'lateBy', 'name', 'openComplaints', 'orders', 'phone', 'segment', 'spend', 'stage', 'tag', 'usualGapDays'])
+  assert.deepEqual(plain(Object.keys(c1).sort()), ['bucket', 'complaints', 'days', 'id', 'last', 'lateBy', 'name', 'openComplaints', 'orders', 'phone', 'segment', 'spend', 'stage', 'tag', 'usualGapDays'])
   assert.equal(c1.lateBy, 5)
   assert.ok(!('healthScore' in c1) && !('churnRisk' in c1))
 })
@@ -343,6 +344,7 @@ test('Queue API: a customer already called (next call in the future) leaves the 
   const route = load('src/app/api/retention/queue/route.ts', modules(makeDb(tables)).base)
   const res = (await route.GET()).body
   assert.deepEqual(plain(res.winback.map((c) => c.id)), ['c2'])
+  assert.equal(res.winback[0].last.agent, 'Mai')
   assert.equal(res.doneToday >= 0, true)
 })
 
@@ -355,6 +357,32 @@ test('Queue API: without the contacts table the list still works and says it is 
 
 // ───────────────────────── contacts API ─────────────────────────
 const post = (route, body) => route.POST({ json: async () => body })
+test('Activity uses Cairo dates, credits only the last agent even across date filters, and omits sales', async () => {
+  const tables = baseTables()
+  tables.retention_contacts = [
+    { id: 'a', customerId: 'c1', agent: 'A', contactedAt: '2025-12-01T22:01:00.000Z', result: 'answered' },
+    { id: 'b', customerId: 'c1', agent: 'B', contactedAt: '2025-12-02T22:01:00.000Z', result: 'promised' },
+  ]
+  tables.orders = [{ customerId: 'c1', orderStatus: 'تم', createdAt: '2025-12-03T12:00:00.000Z', orderTotal: 123 }]
+  const route = load('src/app/api/retention/activity/route.ts', modules(makeDb(tables)).base)
+  const get = (from, to = from) => route.GET({ nextUrl: { searchParams: new URLSearchParams({ from, to }) } })
+  const first = await get('2025-12-02')
+  assert.equal(first.body.length, 1)
+  assert.equal(first.body[0].outcome, 'lost')
+  const second = (await get('2025-12-03')).body[0]
+  assert.equal(second.outcome, 'won')
+  assert.ok(!('revenue' in second || 'spendAtContact' in second))
+  assert.equal((await get('2025-12-01', '2026-01-01')).status, 400)
+})
+
+test('Stale logger cannot silently save after another agent', async () => {
+  const tables = baseTables()
+  tables.retention_contacts.push({ id: 'new', customerId: 'c1', agent: 'Rana', contactedAt: daysAgo(0) })
+  const res = await post(contactsRoute(makeDb(tables)), { customerId: 'c1', agent: 'Mai', result: 'answered', lastId: null })
+  assert.equal(res.status, 409)
+  assert.equal(tables.retention_contacts.length, 1)
+})
+
 function contactsRoute(db, extra = {}) {
   const m = modules(db, extra)
   return load('src/app/api/retention/contacts/route.ts', m.base)

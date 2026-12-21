@@ -180,11 +180,12 @@ export async function readRetentionStaging(retention: {
 
 // ───────────────────────── contacts and outcomes ─────────────────────────
 export interface ContactDbRow extends ContactRecord {
+  daysInactive: number | null
   note: string
   nextCallAt: string | null
 }
 
-const CONTACT_COLUMNS = 'id,customerId,agent,contactedAt,result,reason,note,offer,nextCallAt,stage,segment,spendAtContact'
+const CONTACT_COLUMNS = 'id,customerId,agent,contactedAt,result,reason,note,offer,nextCallAt,stage,segment,spendAtContact,daysInactive'
 
 export const isMissingTable = (error: string | null) => !!error && /retention_contacts|schema cache|does not exist/i.test(error)
 
@@ -193,16 +194,19 @@ export async function readContactsForCustomers(ids: string[]) {
   return { rows: res.rows, error: res.error, tableMissing: isMissingTable(res.error) }
 }
 
-export async function readContactsSince(sinceISO: string) {
+export async function readContactsSince(sinceISO: string, untilISO?: string) {
   const res = await readAllPages<ContactDbRow>(
-    (from, to) =>
-      supabase
+    (from, to) => {
+      const query = supabase
         .from('retention_contacts')
         .select(CONTACT_COLUMNS)
         .gte('contactedAt', sinceISO)
+      if (untilISO) query.lt('contactedAt', untilISO)
+      return query
         .order('contactedAt', { ascending: true })
         .order('id', { ascending: true })
-        .range(from, to) as any,
+        .range(from, to) as any
+    },
   )
   return { rows: res.rows, error: res.error, tableMissing: isMissingTable(res.error) }
 }
@@ -237,13 +241,15 @@ export function toCandidates(
   })
 }
 
-/** nextCallAt of each customer's most recent contact. */
-export function latestNextCall(contacts: Array<{ customerId: string; contactedAt: string; nextCallAt: string | null }>) {
-  const latest = new Map<string, { at: number; next: number | null }>()
+export function latestContacts<T extends { customerId: string; contactedAt: string }>(contacts: T[]) {
+  const latest = new Map<string, T>()
   for (const c of contacts) {
-    const at = new Date(c.contactedAt).getTime()
     const prev = latest.get(c.customerId)
-    if (!prev || at > prev.at) latest.set(c.customerId, { at, next: c.nextCallAt ? new Date(c.nextCallAt).getTime() : null })
+    if (!prev || Date.parse(c.contactedAt) > Date.parse(prev.contactedAt)) latest.set(c.customerId, c)
   }
-  return new Map(Array.from(latest, ([id, v]) => [id, v.next]))
+  return latest
+}
+
+export function latestNextCall(contacts: Array<{ customerId: string; contactedAt: string; nextCallAt: string | null }>) {
+  return new Map(Array.from(latestContacts(contacts), ([id, c]) => [id, c.nextCallAt ? Date.parse(c.nextCallAt) : null]))
 }

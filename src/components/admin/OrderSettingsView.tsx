@@ -1102,7 +1102,7 @@ export default function OrderSettingsView() {
               🔁 متابعة العملاء الخاملين (Retention)
             </h3>
             <p className="text-sm text-emerald-700 mt-1">
-              تحكّم في عدد الأيام لكل مرحلة (30/60/90 افتراضي)، الإجراء المطلوب، ومن المُكلّف. تظهر التنبيهات والمهام لـ CS والإدارة فقط.
+              حدّد أيام كل مرحلة. تظهر المتابعات في Retention فقط دون إشعارات فردية أو مهام تلقائية جديدة.
             </p>
           </div>
           <Link
@@ -1152,48 +1152,6 @@ export default function OrderSettingsView() {
                     onChange={(e) => update({ days: Math.max(1, Number(e.target.value) || 1) })}
                     className="mt-1 w-full px-2 py-1.5 border-2 border-gray-300 rounded-lg text-center font-bold"
                   />
-                </label>
-
-                <label className="block text-sm">
-                  <span className="text-gray-700 font-medium">الإجراء</span>
-                  <select
-                    value={stage.action}
-                    onChange={(e) => update({ action: e.target.value as RetentionStageConfig['action'] })}
-                    className="mt-1 w-full px-2 py-1.5 border-2 border-gray-300 rounded-lg"
-                  >
-                    <option value="off">إيقاف</option>
-                    <option value="notify">إشعار فقط</option>
-                    <option value="task">إنشاء مهمة + إشعار</option>
-                  </select>
-                </label>
-
-                <label className="block text-sm">
-                  <span className="text-gray-700 font-medium">المُكلّف</span>
-                  <select
-                    value={stage.assignedTo}
-                    onChange={(e) => update({ assignedTo: e.target.value as RetentionStageConfig['assignedTo'] })}
-                    className="mt-1 w-full px-2 py-1.5 border-2 border-gray-300 rounded-lg"
-                  >
-                    <option value="auto">توزيع تلقائي</option>
-                    <option value="رنا">رنا</option>
-                    <option value="مى">مى</option>
-                    <option value="ميرنا">ميرنا</option>
-                    <option value="أمل">أمل</option>
-                  </select>
-                </label>
-
-                <label className="block text-sm">
-                  <span className="text-gray-700 font-medium">فترة الانتظار بعد الإغلاق (يوم)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    value={stage.cooldownDays ?? 0}
-                    onChange={(e) => update({ cooldownDays: Math.max(0, Number(e.target.value) || 0) })}
-                    className="mt-1 w-full px-2 py-1.5 border-2 border-gray-300 rounded-lg text-center"
-                  />
-                  <span className="block text-xs text-gray-500 mt-1">
-                    لا تُنشئ مهمة جديدة قبل مرور هذه المدة على إغلاق آخر مهمة لنفس العميل.
-                  </span>
                 </label>
               </div>
             )

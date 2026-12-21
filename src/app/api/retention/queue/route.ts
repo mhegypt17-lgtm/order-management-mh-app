@@ -2,8 +2,11 @@ import { NextResponse } from 'next/server'
 import { DEFAULT_RETENTION_CONFIG, readOrderSettings, type RetentionConfig } from '@/lib/omsData'
 import { cairoDateString } from '@/lib/cairoTime'
 import {
+  latestContacts,
   latestNextCall,
-  readContactsForCustomers,
+  readRowsIn,
+  isMissingTable,
+  type ContactDbRow,
   readContactsSince,
   readRetentionStaging,
   toCandidates,
@@ -39,6 +42,7 @@ export async function GET() {
     const now = Date.now()
 
     const card = (c: QueueCandidate) => ({
+      last: last.get(c.id) ?? null,
       id: c.id,
       name: c.name,
       phone: c.phone,
@@ -58,13 +62,16 @@ export async function GET() {
     const staging = await readRetentionStaging(retention)
     const rows = [...staging.byStage[1], ...staging.byStage[2], ...staging.byStage[3]]
     const [contacts, recent] = await Promise.all([
-      readContactsForCustomers(rows.map((r) => r.id)),
+      readRowsIn<Pick<ContactDbRow, 'id' | 'customerId' | 'contactedAt' | 'agent' | 'result' | 'nextCallAt'>>(
+        'retention_contacts', 'customerId', rows.map(r => r.id), 'id,customerId,contactedAt,agent,result,nextCallAt', 'id'),
       readContactsSince(new Date(now - 36 * 3_600_000).toISOString()),
     ])
 
-    const tableReady = !contacts.tableMissing && !recent.tableMissing
+    const tableReady = !isMissingTable(contacts.error) && !recent.tableMissing
+    if (tableReady && (contacts.error || recent.error)) throw new Error(contacts.error || recent.error || 'Contact read failed')
+    const last = latestContacts(contacts.rows)
     const candidates = toCandidates(rows, staging.customerById, latestNextCall(contacts.rows))
-    const queue = buildQueue(candidates, config, now)
+    const queue = buildQueue(retention.enabled === false ? [] : candidates, config, now)
 
     const today = cairoDateString()
     const doneToday = recent.rows.filter((c) => cairoDateString(c.contactedAt) === today)
@@ -73,6 +80,7 @@ export async function GET() {
 
     return NextResponse.json({
       tableReady,
+      paused: retention.enabled === false,
       error: staging.error,
       config,
       actions,

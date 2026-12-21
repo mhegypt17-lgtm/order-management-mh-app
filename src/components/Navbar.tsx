@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { usePathname } from 'next/navigation'
 import { useAuthStore, User, UserRole } from '@/lib/auth'
@@ -18,6 +18,13 @@ export default function Navbar({ user }: NavbarProps) {
   const pathname = usePathname()
   const { logout, setImpersonateRole } = useAuthStore()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [retentionCount, setRetentionCount] = useState<number | null>(null)
+  useEffect(() => {
+    const update = (event: Event) => setRetentionCount((event as CustomEvent<number>).detail)
+    window.addEventListener('retention-count', update)
+    return () => window.removeEventListener('retention-count', update)
+  }, [])
+  const retentionLabel = retentionCount == null ? '🔁 Retention' : `🔁 Retention (${retentionCount})`
 
   const isImpersonating = !!user.actualRole && user.actualRole !== user.role
   const isAdminUser = (user.actualRole ?? user.role) === 'admin'
@@ -88,7 +95,7 @@ export default function Navbar({ user }: NavbarProps) {
       { label: '🐑 اضاحي', href: '/admin/adahi' },
       { label: '🚚 التوصيل', href: '/admin/delivery' },
       { label: '⚙️ الإعدادات', href: '/admin/settings' },
-      { label: '🔁 Retention', href: '/admin/retention' },
+      { label: retentionLabel, href: '/admin/retention' },
       { label: '🕐 الورديات', href: '/admin/shifts' },
       { label: '📦 المنتجات', href: '/admin/products' },
       { label: '👥 Customers', href: '/admin/crm' },
@@ -101,7 +108,7 @@ export default function Navbar({ user }: NavbarProps) {
       { label: '⭐ تقييمات العملاء', href: '/orders/feedback' },
       { label: '📞 سجل المكالمات', href: '/orders/call-logs' },
       { label: '✅ المهام', href: '/orders/tasks' },
-      { label: '🔁 Retention', href: '/orders/retention' },
+      { label: retentionLabel, href: '/orders/retention' },
       { label: '🕐 الورديات', href: '/orders/shifts' },
       { label: '🚚 التوصيل', href: '/orders/delivery' },
       { label: '🏷️ أكواد الخصم', href: '/orders/discount-codes' },

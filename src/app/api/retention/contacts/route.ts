@@ -10,6 +10,25 @@ export const dynamic = 'force-dynamic'
 
 const clip = (v: unknown, max: number) => String(v ?? '').trim().slice(0, max)
 
+async function latest(customerId: string) {
+  const { data, error } = await supabase.from('retention_contacts')
+    .select('id,agent,contactedAt,result,nextCallAt').eq('customerId', customerId)
+    .order('contactedAt', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle()
+  if (error) throw new Error(error.message)
+  return data
+}
+
+export async function GET(req: NextRequest) {
+  const id = clip(req.nextUrl.searchParams.get('customerId'), 80)
+  if (!id) return NextResponse.json({ error: 'العميل مطلوب' }, { status: 400 })
+  try {
+    return NextResponse.json({ last: await latest(id) })
+  } catch (error) {
+    console.error('[retention] latest contact', error)
+    return NextResponse.json({ error: 'تعذر التحقق من آخر تواصل' }, { status: 500 })
+  }
+}
+
 // Logs one outbound retention call. The customer leaves the CS queue until the
 // next-call date; outcomes (won/lost) are derived later from their orders.
 export async function POST(req: NextRequest) {
@@ -65,6 +84,12 @@ export async function POST(req: NextRequest) {
       daysInactive,
       segment: intel.data?.lifecycleStage ?? null,
       spendAtContact: intel.data?.totalRevenue != null ? Number(intel.data.totalRevenue) : null,
+    }
+    if ('lastId' in body) {
+      const last = await latest(customerId)
+      if ((last?.id ?? null) !== body.lastId) {
+        return NextResponse.json({ error: `تم تحديث السجل بواسطة ${last?.agent || 'موظف آخر'}، راجع آخر تواصل قبل الحفظ`, last }, { status: 409 })
+      }
     }
     const { error } = await supabase.from('retention_contacts').insert(row)
     if (error) {

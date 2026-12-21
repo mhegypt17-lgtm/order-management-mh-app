@@ -233,9 +233,9 @@ export default async function RetentionDashboardPage({
         <KPI title="🟡 مرحلة 1" value={allBuckets[1].length} hint={stageRange(1)} accent="border-yellow-300" />
         <KPI title="🟠 مرحلة 2" value={allBuckets[2].length} hint={stageRange(2)} accent="border-orange-300" />
         <KPI title="🔴 مرحلة 3" value={allBuckets[3].length} hint={stageRange(3)} accent="border-red-300" />
-        <KPI title="📋 مهام مفتوحة" value={openTotal} hint="حالياً" accent="border-blue-300" />
+        <KPI title="📋 مهام سابقة مفتوحة" value={openTotal} hint="قبل نقل المتابعة" accent="border-blue-300" />
         <KPI title="🆕 مهام الشهر" value={tasksThisMonth.length} hint="هذا الشهر" accent="border-indigo-300" />
-        <KPI title="✅ معدل الإنجاز" value={`${completionRate}%`} hint={`${completedThisMonth.length}/${tasksThisMonth.length}`} accent="border-emerald-300" />
+        <KPI title="✅ إنجاز المهام السابقة" value={tasksThisMonth.length ? `${completionRate}%` : '—'} hint={`${completedThisMonth.length}/${tasksThisMonth.length}`} accent="border-emerald-300" />
         <KPI title="🚫 مستبعدون / مؤجّلون" value={`${optedOut} / ${snoozed}`} hint="opt-out / snoozed" accent="border-gray-300" />
       </div>
 

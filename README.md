@@ -67,13 +67,9 @@ downloads the customer list at all: totals are head-only counts and details are
 fetched only for the customers that are in a stage. Cancelled orders are
 filtered in the query.
 
-The notification engine (`src/app/api/notifications/route.ts`) that auto-creates
-stage follow-up tasks had the same 1000-row limit on customers, the 400-day
-orders and the auto-follow-up tasks, so customers beyond the first 1000 were
-never evaluated. It now pages all three; a failed order read yields no
-follow-ups rather than marking everyone inactive. Effect: stage 3 ("task")
-creates a task for each newly visible customer once (approved), then the
-per-customer cooldown applies as before.
+Retention is managed from the queue, not the bell. No new auto-followup
+tasks are generated. Close any remaining legacy tasks manually. Disabling
+Retention in Settings pauses the queue without hiding the activity log.
 
 The page also shows, from the nightly `customer_intelligence_scores` (no new
 calculation): segment, past spend and order count, usual order rhythm and how
@@ -85,6 +81,15 @@ the shared reads are in `src/lib/retentionData.ts`.
 Tests: `node --test scripts/retention-view.test.cjs`.
 
 ### CS call queue and outcome tracking
+
+The menu count reflects the last queue load and local saves, not live polling.
+Before calling, opening WhatsApp or logging, the card checks the latest contact.
+Confirm WhatsApp only after sending. Saving checks for another agent's changes;
+this is not a reservation or database lock. The drawer includes linked inbound calls.
+Activity and team results share a Cairo date range (7 days by default, max 31).
+Action, agent and customer filters are local to the log. Success uses resolved
+actions, not unique customers; pending actions are excluded. Only the admin
+outcomes report includes recovered sales.
 
 **One-time setup:** run `data/retention-contacts-migration.sql` in Supabase (new
 table `retention_contacts`). Until then the pages work but calls cannot be
@@ -118,7 +123,7 @@ logged, and say so.
 
 **Later additions**
 - **Instashop:** customers whose orders are *all* Instashop are left out of the
-  admin lists, the CS queue, the auto follow-up tasks and the bell reminders
+  admin lists and the CS queue
   (`instashopOnlyCustomerIds`). A customer who also ordered directly stays. The
   orders read just gains the `orderType` column.
 - **Settings → Retention:** the CS WhatsApp message templates (win-back and

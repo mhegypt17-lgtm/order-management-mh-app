@@ -8,20 +8,25 @@ export default function ContactLogger({
   customerId,
   agent,
   actions,
+  lastId,
+  whatsapp,
   onLogged,
 }: {
   customerId: string
   agent: string
   /** The admin-configured action list (Settings → Retention). */
   actions: ContactAction[]
+  lastId: string | null
+  whatsapp: boolean
   onLogged: () => void
 }) {
-  const [result, setResult] = useState<string | null>(null)
+  const [result, setResult] = useState<string | null>(whatsapp ? 'whatsapp_sent' : null)
   const [reason, setReason] = useState('')
   const [offer, setOffer] = useState('')
   const [note, setNote] = useState('')
   const [nextCall, setNextCall] = useState('')
   const [saving, setSaving] = useState(false)
+  const [reviewed, setReviewed] = useState<{ id: string | null } | null>(null)
   const selected = actions.find((a) => a.key === result) || null
 
   const submit = async () => {
@@ -32,10 +37,16 @@ export default function ContactLogger({
       const res = await fetch('/api/retention/contacts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ customerId, agent, result: selected.key, reason, offer, note, nextCallAt: nextCall || undefined }),
+        body: JSON.stringify({ customerId, agent, lastId: reviewed ? reviewed.id : lastId, result: selected.key, reason, offer, note, nextCallAt: nextCall || undefined }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
+        if (res.status === 409) {
+          if (window.confirm(`${data.error}\nإذا كان هذا إجراءً مختلفاً، اضغط موافق ثم سجّل مرة أخرى.`)) {
+            setReviewed({ id: data.last?.id ?? null })
+          }
+          return
+        }
         toast.error(data?.error || 'تعذر حفظ الإجراء', { duration: 8000 })
         return
       }
@@ -50,6 +61,7 @@ export default function ContactLogger({
 
   return (
     <div className="space-y-2">
+      {whatsapp && <p className="text-green-800">تأكد من إرسال الرسالة فعلاً قبل تسجيل الإجراء.</p>}
       <div className="flex flex-wrap gap-1.5">
         {actions.map((a) => (
           <button

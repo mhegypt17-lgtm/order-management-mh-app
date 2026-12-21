@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { firstName, renderMessage, whatsappUrl, type RetentionMessages } from '@/lib/retentionQueue'
+import { formatCairoDateTime } from '@/lib/cairoTime'
 
 type Details = {
   favourites: Array<{ name: string; quantity: number }>
@@ -43,6 +44,8 @@ type Details = {
     isSpendingUp: boolean
   } | null
   contacts: Array<{ at: string; agent: string; result: string; reason: string | null; note: string | null }>
+  historyError: boolean
+  inbound: Array<{ callDate: string; callTime: string; loggedBy: string; inquiry: string; response: string }>
   opening: string
 }
 
@@ -60,6 +63,8 @@ export default function CustomerDetails({
   audience,
   messages,
   agent,
+  historyOnly,
+  onWhatsApp,
 }: {
   customerId: string
   name: string
@@ -70,6 +75,8 @@ export default function CustomerDetails({
   /** When given, the drawer offers a ready WhatsApp message built from these templates. */
   messages?: RetentionMessages
   agent?: string
+  historyOnly?: boolean
+  onWhatsApp?: (url: string) => Promise<boolean>
 }) {
   const [open, setOpen] = useState(false)
   const [data, setData] = useState<Details | null>(null)
@@ -95,7 +102,8 @@ export default function CustomerDetails({
   const load = async () => {
     setState('loading')
     try {
-      const res = await fetch(`/api/retention/customers/${encodeURIComponent(customerId)}?days=${days}`, { cache: 'no-store' })
+      const query = historyOnly ? 'history=1' : `days=${days}`
+      const res = await fetch(`/api/retention/customers/${encodeURIComponent(customerId)}?${query}`, { cache: 'no-store' })
       if (!res.ok) throw new Error('failed')
       setData(await res.json())
       setState('idle')
@@ -107,13 +115,16 @@ export default function CustomerDetails({
   const toggle = () => {
     const next = !open
     setOpen(next)
-    if (next && !data && state !== 'loading') void load()
+    if (next && state !== 'loading') {
+      setData(null)
+      void load()
+    }
   }
 
   return (
     <>
       <button type="button" onClick={toggle} className="mt-1 text-xs text-indigo-700 underline hover:text-indigo-900">
-        📋 تفاصيل وما يُقال في المكالمة
+        {historyOnly ? '📋 سجل العميل' : '📋 تفاصيل وما يُقال في المكالمة'}
       </button>
       {open && (
         <div className="fixed inset-0 z-50 flex" dir="rtl">
@@ -122,7 +133,7 @@ export default function CustomerDetails({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="font-bold text-gray-900 text-base">{name || '—'}</div>
-                <div className="text-xs text-gray-500">{days} يوم بدون طلب</div>
+                {!historyOnly && <div className="text-xs text-gray-500">{days} يوم بدون طلب</div>}
               </div>
               <button type="button" onClick={() => setOpen(false)} className="text-gray-500 hover:text-gray-800 text-lg leading-none">✕</button>
             </div>
@@ -136,6 +147,13 @@ export default function CustomerDetails({
 
             {data && (
               <>
+                {data.historyError && <p role="alert" className="text-red-700">تعذر تحميل جزء من السجل. تحقق قبل التواصل.</p>}
+                {data.contacts[0] && <p className="bg-amber-50 p-2">آخر تواصل: {formatCairoDateTime(data.contacts[0].at)} · {data.contacts[0].agent} · {data.contacts[0].result}</p>}
+                {data.inbound.length > 0 && <section className="bg-blue-50 rounded p-2">
+                  <b>آخر المكالمات الواردة</b>
+                  {data.inbound.map((call, i) => <p key={i}>{call.callDate} {call.callTime} · {call.loggedBy} · {call.inquiry} — {call.response}</p>)}
+                </section>}
+                {!historyOnly && <>
                 <section className="rounded-lg bg-emerald-50 border border-emerald-200 p-3">
                   <div className="text-xs font-bold text-emerald-800 mb-1">💬 جملة افتتاحية مقترحة</div>
                   <div className="text-gray-900">{data.opening}</div>
@@ -153,7 +171,11 @@ export default function CustomerDetails({
                     />
                     <div className="flex flex-wrap gap-2">
                       {waLink ? (
-                        <a href={waLink} target="_blank" rel="noreferrer" className="px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold">
+                        <a href={waLink} target="_blank" rel="noreferrer" onClick={async e => {
+                          if (!onWhatsApp) return
+                          e.preventDefault()
+                          if (await onWhatsApp(waLink)) setOpen(false)
+                        }} className="px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-semibold">
                           📲 فتح واتساب
                         </a>
                       ) : (
@@ -281,6 +303,7 @@ export default function CustomerDetails({
                   </section>
                 )}
 
+                </>}
                 <section>
                   <div className="text-xs font-bold text-gray-700 mb-1">📞 مكالمات المتابعة السابقة</div>
                   {data.contacts.length === 0 ? (
@@ -289,7 +312,7 @@ export default function CustomerDetails({
                     <ul className="space-y-1">
                       {data.contacts.map((c, i) => (
                         <li key={i} className="text-gray-700">
-                          {date(c.at)} · {c.agent} · <b>{c.result}</b>{c.reason ? ` (${c.reason})` : ''}{c.note ? ` — ${c.note}` : ''}
+                          {formatCairoDateTime(c.at)} · {c.agent} · <b>{c.result}</b>{c.reason ? ` (${c.reason})` : ''}{c.note ? ` — ${c.note}` : ''}
                         </li>
                       ))}
                     </ul>

@@ -28,6 +28,19 @@ export interface DetailsInput {
 const itemName = (i: DetailsInput['items'][number], names: Map<string, string>) =>
   i.isCustomItem ? i.customItemName || 'منتج مخصص' : (i.productId && names.get(i.productId)) || ''
 
+export function contactHistory(input: Pick<DetailsInput, 'contacts' | 'actions'>) {
+  return input.contacts
+    .slice()
+    .sort((a, b) => Date.parse(b.contactedAt) - Date.parse(a.contactedAt))
+    .map(c => ({
+      at: c.contactedAt,
+      agent: c.agent,
+      result: resultLabel(c.result, input.actions),
+      reason: c.reason ? reasonLabel(c.reason) : null,
+      note: String(c.note || '').trim() || null,
+    }))
+}
+
 export function buildCustomerDetails(input: DetailsInput) {
   // Favourites: total quantity per product across the customer's orders.
   const totals = new Map<string, number>()
@@ -118,18 +131,6 @@ export function buildCustomerDetails(input: DetailsInput) {
       }
     : null
 
-  const contacts = input.contacts
-    .slice()
-    .sort((a, b) => new Date(b.contactedAt).getTime() - new Date(a.contactedAt).getTime())
-    .slice(0, 5)
-    .map((c) => ({
-      at: c.contactedAt,
-      agent: c.agent,
-      result: resultLabel(c.result, input.actions),
-      reason: c.reason ? reasonLabel(c.reason) : null,
-      note: String(c.note || '').trim() || null,
-    }))
-
   const opening = suggestOpening({
     name: input.name,
     openComplaints,
@@ -150,7 +151,7 @@ export function buildCustomerDetails(input: DetailsInput) {
     survey,
     complaints,
     intel,
-    contacts,
+    contacts: contactHistory(input),
     opening,
   }
 }

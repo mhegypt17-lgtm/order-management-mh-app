@@ -258,7 +258,7 @@ test('Retention page: the search box filters rows but not the stage totals', asy
 })
 
 // ───────────────────────── Notification engine (creates the follow-up tasks) ─────────────────────────
-test('Notifications: follow-up tasks are created for customers beyond the first 1000 rows', async () => {
+test('Notifications: even legacy task settings produce no retention tasks or bell items', async () => {
   cache = fixtures()
   const db = makeDb(cache)
   const created = []
@@ -275,74 +275,10 @@ test('Notifications: follow-up tasks are created for customers beyond the first 
       DEFAULT_RETENTION_CONFIG: retentionCfg,
       readOrderSettings: async () => ({ retention: retentionCfg }),
       createTask: async (t) => { created.push(t.linkedCustomerId); return { id: `t${created.length}`, linkedCustomerId: t.linkedCustomerId, status: 'جديدة' } },
-    },
-  })
-  const res = await route.GET({ url: 'https://example.test/api/notifications?role=cs&user=x' })
-  const stage3 = Array.from({ length: 20 }, (_, i) => `c${pad(1180 + i)}`)
-  assert.deepEqual(created.slice().sort(), stage3)
-  const inactive = res.items.filter((i) => i.type === 'inactive-customer')
-  assert.ok(inactive.length > 0, 'reminders are listed (the bell itself shows at most 50 items)')
-})
-
-test('Notifications: Instashop-only customers get no follow-up task or reminder', async () => {
-  cache = fixtures()
-  // Stage-3 customers c01180..c01189 only ever ordered through Instashop.
-  for (let i = 1180; i < 1190; i++) cache.orders.find((o) => o.customerId === `c${pad(i)}`).orderType = 'Instashop'
-  const created = []
-  const route = load('src/app/api/notifications/route.ts', {
-    'next/server': { NextResponse: { json: (body) => body } },
-    'next/cache': { unstable_cache: (fn) => fn },
-    '@/lib/supabase': { supabase: makeDb(cache) },
-    '@/lib/cairoTime': { cairoDateString: () => '2026-11-21', addDays: () => '2026-11-22' },
-    '@/lib/complaintLinks': { complaintNotificationHref: () => '/x' },
-    '@/lib/lateEdit': lateEditLib,
-    '@/lib/retentionView': view,
-    '@/lib/pagedRead': paged,
-    '@/lib/omsData': {
-      DEFAULT_RETENTION_CONFIG: retentionCfg,
-      readOrderSettings: async () => ({ retention: retentionCfg }),
-      createTask: async (t) => { created.push(t.linkedCustomerId); return { id: `t${created.length}`, linkedCustomerId: t.linkedCustomerId, status: 'جديدة' } },
-    },
-  })
-  await route.GET({ url: 'https://example.test/api/notifications?role=cs&user=x' })
-  assert.deepEqual(created.slice().sort(), Array.from({ length: 10 }, (_, i) => `c${pad(1190 + i)}`))
-})
-
-test('Notifications: a failed order read creates no tasks instead of marking everyone inactive', async () => {
-  cache = fixtures()
-  const db = makeDb(cache)
-  const realFrom = db.from
-  let orderReads = 0
-  db.from = (table) => {
-    const q = realFrom(table)
-    if (table !== 'orders') return q
-    const realThen = q.then
-    const realRange = q.range
-    let ranged = false
-    q.range = (a, b) => { ranged = true; return realRange(a, b) }
-    // Only the paged inactivity read uses .range(); fail its second page.
-    q.then = (resolve, reject) => (ranged && ++orderReads === 2
-      ? Promise.resolve({ data: null, error: { message: 'timeout' } }).then(resolve, reject)
-      : realThen(resolve, reject))
-    return q
-  }
-  const created = []
-  const route = load('src/app/api/notifications/route.ts', {
-    'next/server': { NextResponse: { json: (body) => body } },
-    'next/cache': { unstable_cache: (fn) => fn },
-    '@/lib/supabase': { supabase: db },
-    '@/lib/cairoTime': { cairoDateString: () => '2026-11-21', addDays: () => '2026-11-22' },
-    '@/lib/complaintLinks': { complaintNotificationHref: () => '/x' },
-    '@/lib/lateEdit': lateEditLib,
-    '@/lib/retentionView': view,
-    '@/lib/pagedRead': paged,
-    '@/lib/omsData': {
-      DEFAULT_RETENTION_CONFIG: retentionCfg,
-      readOrderSettings: async () => ({ retention: retentionCfg }),
-      createTask: async (t) => { created.push(t.linkedCustomerId); return { id: 't', linkedCustomerId: t.linkedCustomerId, status: 'جديدة' } },
     },
   })
   const res = await route.GET({ url: 'https://example.test/api/notifications?role=cs&user=x' })
   assert.deepEqual(created, [])
-  assert.equal(res.items.filter((i) => i.type === 'inactive-customer').length, 0)
+  const inactive = res.items.filter((i) => i.type === 'inactive-customer')
+  assert.equal(inactive.length, 0)
 })

@@ -3,16 +3,12 @@ import { unstable_cache } from 'next/cache'
 import {
   createTask,
   readOrderSettings,
-  DEFAULT_RETENTION_CONFIG,
   type TaskRecord,
-  type RetentionConfig,
-  type RetentionStageConfig,
 } from '@/lib/omsData'
 import { supabase } from '@/lib/supabase'
 import { cairoDateString, addDays } from '@/lib/cairoTime'
 import { complaintNotificationHref } from '@/lib/complaintLinks'
 import { describeLateEdit, type LineChange } from '@/lib/lateEdit'
-import { instashopOnlyCustomerIds } from '@/lib/retentionView'
 import { readAllPages } from '@/lib/pagedRead'
 
 // Make this endpoint short-cached at the edge so a burst of bell pollers
@@ -27,7 +23,6 @@ const TASK_COLS = 'id,title,assignedTo,status,priority,createdBy,createdAt,sourc
 const BRIEFING_COLS = 'id,authorName,message,type,priority,createdAt'
 const COMPLAINT_COLS = 'id,ticketNumber,channel,status,assignedTo,createdBy,openedAt,closedAt,createdAt,comments'
 const ORDER_COLS = 'id,appOrderNo,orderStatus,customerId,createdBy,createdAt,updatedAt,isScheduled,scheduledDate,scheduledTimeSlot,scheduledSpecificTime,isPriority,priorityReason'
-const ORDER_INACTIVITY_COLS = 'id,customerId,orderStatus,createdAt,orderType'
 const CUSTOMER_COLS = 'id,customerName,phone,doNotFollowUp,followUpSnoozeUntil'
 const HISTORY_COLS = 'id,entityType,entityId,orderId,action,changedBy,changedAt,details'
 
@@ -132,41 +127,6 @@ const readNotificationBundleCached = unstable_cache(
   { revalidate: 45, tags: [NOTIF_BUNDLE_CACHE_TAG] }
 )
 
-// Egress fix (Round 5): the 400-day inactivity scan (customer-retention
-// follow-ups) used to share the bundle's 20s bucket above — i.e. it re-scanned
-// the ENTIRE order history every 20 seconds during active bell polling, even
-// though "last order date per customer" cannot meaningfully change within
-// minutes. Split into its own cache with a 12h bucket: retention reminders
-// have no rush (confirmed — this is a slow, no-urgency signal), so refreshing
-// twice daily instead of every 20s is a ~4000x cut in how often this scan
-// runs, with zero impact on the fast-moving bell items above (tasks/
-// complaints/priority orders).
-const NOTIF_INACTIVITY_CACHE_TAG = 'notifications-inactivity'
-const INACTIVITY_BUCKET_MS = 12 * 60 * 60 * 1000 // 12 hours — twice daily
-
-const readInactivityOrdersCached = unstable_cache(
-  async (_bucket: number, inactivityCutoffISO: string) => {
-    // Paged (stable order) so a window above 1000 orders is read completely;
-    // cancelled orders never count as activity, so they aren't downloaded.
-    const { rows, error } = await readAllPages<{ id: string; customerId: string | null; orderStatus: string; createdAt: string; orderType?: string | null }>(
-      (from, to) =>
-        supabase
-          .from('orders')
-          .select(ORDER_INACTIVITY_COLS)
-          .gte('createdAt', inactivityCutoffISO)
-          .not('customerId', 'is', null)
-          .neq('orderStatus', 'لاغي')
-          .order('id', { ascending: true })
-          .range(from, to) as any,
-    )
-    // A partial read would make customers look inactive, so a failed read
-    // yields nothing (no follow-ups) rather than a wrong list.
-    return error ? [] : rows
-  },
-  ['notifications-inactivity-orders'],
-  { revalidate: 12 * 60 * 60, tags: [NOTIF_INACTIVITY_CACHE_TAG] }
-)
-
 // ─── Types ───────────────────────────────────────────────────────────────────
 export type NotificationType =
   | 'task-assigned'
@@ -181,7 +141,6 @@ export type NotificationType =
   | 'order-edited-after-ready'
   | 'scheduled-reminder'
   | 'priority-order'
-  | 'inactive-customer'
 
 export interface NotificationItem {
   id: string
@@ -197,6 +156,7 @@ export interface NotificationItem {
 // ─── Data fetched from Supabase via @/lib/omsData ───────────────────────────
 
 interface TaskRec {
+  source?: string
   id: string
   title: string
   assignedTo?: string
@@ -285,30 +245,12 @@ export async function GET(req: NextRequest) {
     const role = (searchParams.get('role') || 'cs').toLowerCase()
     const userName = (searchParams.get('user') || '').trim()
 
-    // Egress fix (Round 7 — critical): `unstable_cache` derives its cache key
-    // from ALL arguments passed to the wrapped function, not just the
-    // `_bucket` number. `cutoffISO`/`inactivityCutoffISO` used to be computed
-    // from a raw `Date.now()` (millisecond precision) BEFORE this fix, which
-    // meant they were a different string on literally every request — so
-    // the cache key was unique every single call and NEVER actually hit,
-    // silently defeating both the Round 3/4 45s-bucket bundle cache AND the
-    // Round 5 12h-bucket inactivity-scan cache. Live log evidence on
-    // 2026-08-20 showed the 400-day inactivity scan (the most expensive
-    // query in this file) re-executing every ~5 minutes instead of twice a
-    // day. Fix: derive both cutoffs from the (already-floored) bucket value
-    // instead of the live clock, so they stay byte-for-byte identical for
-    // the whole bucket window and the cache can actually dedupe.
     const bucket = Math.floor(Date.now() / BUNDLE_BUCKET_MS) * BUNDLE_BUCKET_MS
-    const inactivityBucket = Math.floor(Date.now() / INACTIVITY_BUCKET_MS) * INACTIVITY_BUCKET_MS
     // Look back 7 days for recent activity. `cutoff` (numeric ms) is used
     // below for in-process filtering/comparisons; `cutoffISO` (string, same
     // instant) is the cache-keyed argument sent to Supabase.
     const cutoff = bucket - 7 * 24 * 60 * 60 * 1000
     const cutoffISO = new Date(cutoff).toISOString()
-    // Inactive-customer logic needs orders going back further than 7 days
-    // but bounded — anyone whose last order is older than ~13 months is
-    // already beyond every retention stage in use.
-    const inactivityCutoffISO = new Date(inactivityBucket - 400 * 24 * 60 * 60 * 1000).toISOString()
     const todayCairo = cairoDateString()
     const tomorrowCairo = addDays(todayCairo, 1)
 
@@ -319,11 +261,8 @@ export async function GET(req: NextRequest) {
     // complaints, orders x2, edit_history) go through a 45s-bucketed cache
     // shared across every caller (see readNotificationBundleCached above),
     // instead of running raw on every single bell poll from every user.
-    // The 400-day inactivity scan runs through its own, separate 12h-bucketed
-    // cache (see readInactivityOrdersCached above) — decoupled from this one.
-    const [bundle, inactivityOrders, customersRes, settings] = await Promise.all([
+    const [bundle, customersRes, settings] = await Promise.all([
       readNotificationBundleCached(bucket, cutoffISO, todayCairo, tomorrowCairo),
-      readInactivityOrdersCached(inactivityBucket, inactivityCutoffISO),
       readNotificationCustomers(),
       readOrderSettings(),
     ])
@@ -352,6 +291,7 @@ export async function GET(req: NextRequest) {
 
     // ── Tasks ─────────────────────────────────────────────────────────────
     for (const t of tasks) {
+      if (t.source === 'auto-followup') continue
       const created = new Date(t.createdAt).getTime()
       if (!isFinite(created) || created < cutoff) continue
       const assignedToMe = !!userName && t.assignedTo === userName
@@ -667,144 +607,6 @@ export async function GET(req: NextRequest) {
           priority: 'high',
         })
       }
-    }
-
-    // ── Inactive customer follow-ups (CS / admin) ────────────────────────
-    // Stages and per-stage action/agent are configured in admin settings (retention).
-    if (role === 'cs' || role === 'admin') {
-      const retention: RetentionConfig = settings.retention || DEFAULT_RETENTION_CONFIG
-      if (retention.enabled === false) {
-        // Master switch off — skip the whole retention engine.
-      } else {
-      const nowMs = Date.now()
-      // Build last-order map per customer (any non-cancelled order) using
-      // the narrow inactivityOrders projection — covers up to 400 days back.
-      const lastOrderMs = new Map<string, number>()
-      // Instashop-only customers are Instashop's: no follow-up tasks/reminders.
-      const instashopOnly = instashopOnlyCustomerIds(inactivityOrders)
-      for (const o of inactivityOrders) {
-        if (!o.customerId || instashopOnly.has(o.customerId)) continue
-        if (o.orderStatus === 'لاغي') continue
-        const ts = new Date(o.createdAt).getTime()
-        if (!isFinite(ts)) continue
-        const prev = lastOrderMs.get(o.customerId) || 0
-        if (ts > prev) lastOrderMs.set(o.customerId, ts)
-      }
-
-      // Existing open auto-followup tasks per customer (idempotency guard)
-      // PLUS last-completed auto-followup timestamp per customer for the
-      // cooldown gate (no re-trigger within stage.cooldownDays of completion).
-      const existingAutoTasks = new Map<string, { id: string; linkedCustomerId: string | null; status?: string }>()
-      const lastCompletedMs = new Map<string, number>()
-      try {
-        const { rows: autoTasks } = await readAllPages<{ id: string; linkedCustomerId: string | null; status?: string; source?: string; updatedAt?: string; completedAt?: string }>(
-          (from, to) =>
-            supabase
-              .from('tasks')
-              .select('id,linkedCustomerId,status,source,updatedAt,completedAt')
-              .eq('source', 'auto-followup')
-              .order('id', { ascending: true })
-              .range(from, to) as any,
-        )
-        for (const t of autoTasks) {
-          if (!t.linkedCustomerId) continue
-          if (t.status !== 'مكتملة') {
-            existingAutoTasks.set(t.linkedCustomerId, t)
-          } else {
-            const ts = new Date(t.completedAt || t.updatedAt || 0).getTime()
-            if (isFinite(ts)) {
-              const prev = lastCompletedMs.get(t.linkedCustomerId) || 0
-              if (ts > prev) lastCompletedMs.set(t.linkedCustomerId, ts)
-            }
-          }
-        }
-      } catch {}
-
-      // CS rotation for auto-assignment
-      const csAgents: TaskRecord['assignedTo'][] = ['رنا', 'مى', 'ميرنا', 'أمل']
-
-      // Sort stages descending so the highest applicable stage wins
-      const stages: Array<{ key: 1 | 2 | 3; cfg: RetentionStageConfig }> = [
-        { key: 3, cfg: retention.stage3 },
-        { key: 2, cfg: retention.stage2 },
-        { key: 1, cfg: retention.stage1 },
-      ]
-
-      for (const c of customers) {
-        // Per-customer opt-out — admin or CS flagged this customer as
-        // "do not follow up", or set a snooze date that hasn't passed yet.
-        if (c.doNotFollowUp) continue
-        if (c.followUpSnoozeUntil) {
-          const snoozeMs = new Date(c.followUpSnoozeUntil).getTime()
-          if (isFinite(snoozeMs) && snoozeMs > nowMs) continue
-        }
-
-        const lastMs = lastOrderMs.get(c.id)
-        if (!lastMs) continue
-        const days = Math.floor((nowMs - lastMs) / (1000 * 60 * 60 * 24))
-        if (days < retention.stage1.days) continue
-        const matched = stages.find((s) => days >= s.cfg.days && s.cfg.action !== 'off')
-        if (!matched) continue
-
-        // Cooldown: skip if a previous auto-followup task for this customer
-        // was completed within the matched stage's cooldown window.
-        const cooldownDays = Math.max(0, Number(matched.cfg.cooldownDays) || 0)
-        if (cooldownDays > 0) {
-          const lastDoneMs = lastCompletedMs.get(c.id)
-          if (lastDoneMs && (nowMs - lastDoneMs) / (1000 * 60 * 60 * 24) < cooldownDays) continue
-        }
-
-        const stageKey = matched.key
-        const stageCfg = matched.cfg
-        const label = `${c.customerName || 'عميل'}${c.phone ? ' · ' + c.phone : ''}`
-        const href = `/orders/crm?customerId=${c.id}`
-        const stageEmoji = stageKey === 3 ? '🔴' : stageKey === 2 ? '🟠' : '🟡'
-
-        // Resolve assignee: explicit choice from admin or random rotation
-        const resolvedAgent: TaskRecord['assignedTo'] =
-          stageCfg.assignedTo === 'auto'
-            ? csAgents[Math.floor(Math.random() * csAgents.length)]
-            : (stageCfg.assignedTo as TaskRecord['assignedTo'])
-
-        // If action === 'task' and no open auto task exists for this customer → create one
-        if (stageCfg.action === 'task' && !existingAutoTasks.get(c.id)) {
-          try {
-            const task = await createTask({
-              title: `📞 متابعة عميل خامل (${days} يوم)`,
-              description:
-                `العميل ${label} لم يطلب منذ ${days} يوم. يرجى التواصل والاطمئنان وعرض المنتجات المفضلة لديه.`,
-              assignedTo: resolvedAgent,
-              linkedOrderId: null,
-              linkedCustomerId: c.id,
-              status: 'جديدة',
-              priority: stageKey === 3 ? 'عالية' : 'متوسطة',
-              dueDate: null,
-              createdBy: 'النظام (متابعة آلية)',
-              source: 'auto-followup',
-            })
-            existingAutoTasks.set(c.id, { id: task.id, linkedCustomerId: task.linkedCustomerId ?? null, status: task.status })
-          } catch (e) {
-            console.error('auto-followup task creation failed', e)
-          }
-        }
-
-        const stageTitle =
-          stageCfg.action === 'task'
-            ? `${stageEmoji} عميل خامل ${days}+ يوم — تم إنشاء مهمة متابعة`
-            : `${stageEmoji} تذكير: عميل بدون طلبات منذ ${stageCfg.days} يوم`
-
-        items.push({
-          id: `inactive:${c.id}:${stageKey}`,
-          type: 'inactive-customer',
-          title: stageTitle,
-          body: `${stageEmoji} ${label} — آخر طلب منذ ${days} يوم${stageCfg.assignedTo !== 'auto' ? ' · ' + stageCfg.assignedTo : ''}`,
-          href,
-          createdAt: new Date(lastMs + stageCfg.days * 24 * 60 * 60 * 1000).toISOString(),
-          actor: stageCfg.assignedTo !== 'auto' ? stageCfg.assignedTo : undefined,
-          priority: stageCfg.action === 'task' ? 'high' : 'normal',
-        })
-      }
-      } // end of retention.enabled gate
     }
 
     // Sort newest first, cap at 50

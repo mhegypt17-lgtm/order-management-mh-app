@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { supabase } from '@/lib/supabase'
 import { readRowsIn, readContactsForCustomers } from '@/lib/retentionData'
-import { buildCustomerDetails } from '@/lib/retentionDetails'
+import { buildCustomerDetails, contactHistory } from '@/lib/retentionDetails'
 import { readOrderSettings } from '@/lib/omsData'
 import { sanitizeActions } from '@/lib/retentionQueue'
 
@@ -9,13 +9,30 @@ import { sanitizeActions } from '@/lib/retentionQueue'
 // retention pages never pay for these reads up front.
 export const dynamic = 'force-dynamic'
 
+async function readHistory(id: string) {
+  const [contacts, inbound, settings] = await Promise.all([
+    readContactsForCustomers([id]),
+    supabase.from('cs_call_logs').select('callDate,callTime,loggedBy,inquiry,response')
+      .eq('customerId', id).order('callDate', { ascending: false }).order('callTime', { ascending: false }).limit(5),
+    readOrderSettings(),
+  ])
+  return {
+    input: { contacts: contacts.rows, actions: sanitizeActions(settings.retention?.actions) },
+    extra: { inbound: inbound.data || [], historyError: !!(inbound.error || contacts.error) },
+  }
+}
+
 export async function GET(req: NextRequest, { params }: { params: { id: string } }) {
   try {
     const id = params.id
     const { searchParams } = new URL(req.url)
     const days = Math.max(0, Math.floor(Number(searchParams.get('days')) || 0))
 
-    const [customerRes, ordersRead, feedbackRead, complaintsRead, intelRes, contactsRead] = await Promise.all([
+    if (searchParams.get('history') === '1') {
+      const history = await readHistory(id)
+      return NextResponse.json({ contacts: contactHistory(history.input), ...history.extra })
+    }
+    const [customerRes, ordersRead, feedbackRead, complaintsRead, intelRes, history] = await Promise.all([
       supabase.from('customers').select('id,customerName,wallet,status,statusReason,isB2B').eq('id', id).maybeSingle(),
       readRowsIn<{ id: string; createdAt: string; orderTotal: number; orderType: string | null }>(
         'orders', 'customerId', [id], 'id,createdAt,orderTotal,orderType', 'id', (q) => q.neq('orderStatus', 'لاغي'),
@@ -29,7 +46,7 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
         'complaints', 'customerId', [id], 'id,reason,subject,status,compensationAmount,openedAt', 'id',
       ),
       supabase.from('customer_intelligence_scores').select('*').eq('customerId', id).maybeSingle(),
-      readContactsForCustomers([id]),
+      readHistory(id),
     ])
     if (!customerRes.data) return NextResponse.json({ error: 'Customer not found' }, { status: 404 })
 
@@ -50,10 +67,9 @@ export async function GET(req: NextRequest, { params }: { params: { id: string }
       feedback: feedbackRead.rows,
       complaints: complaintsRead.rows,
       intel: intelRes.data || null,
-      contacts: contactsRead.rows,
-      actions: sanitizeActions(((await readOrderSettings()).retention as any)?.actions),
+      ...history.input,
     })
-    return NextResponse.json(details)
+    return NextResponse.json({ ...details, ...history.extra })
   } catch (err) {
     console.error('[retention] details failed:', err)
     return NextResponse.json({ error: 'Failed to load customer details' }, { status: 500 })

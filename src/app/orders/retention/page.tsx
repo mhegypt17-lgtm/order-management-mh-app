@@ -4,10 +4,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAuthStore } from '@/lib/auth'
 import CustomerDetails from '@/components/retention/CustomerDetails'
 import ContactLogger from '@/components/retention/ContactLogger'
+import Activity from '@/components/retention/Activity'
+import { formatCairoDateTime } from '@/lib/cairoTime'
+import toast from 'react-hot-toast'
 import {
   bucketLabel,
   firstName,
   renderMessage,
+  resultLabel,
   whatsappUrl,
   type ContactAction,
   type RetentionMessages,
@@ -15,6 +19,7 @@ import {
 import { matchesQuery, type ComplaintBrief } from '@/lib/retentionView'
 
 type Card = {
+  last: { id: string; contactedAt: string; agent: string; result: string; nextCallAt: string | null } | null
   id: string
   name: string
   phone: string
@@ -32,6 +37,7 @@ type Card = {
 }
 
 type Queue = {
+  paused: boolean
   tableReady: boolean
   error: string | null
   actions: ContactAction[]
@@ -108,7 +114,50 @@ function QueueCard({
   queue: Queue
   onLogged: (id: string) => void
 }) {
-  const [logging, setLogging] = useState(false)
+  const [logging, setLogging] = useState<'call' | 'whatsapp' | null>(null)
+  const [last, setLast] = useState(card.last)
+  const [checking, setChecking] = useState(false)
+  useEffect(() => setLast(card.last), [card.last])
+  const describe = (item: NonNullable<Card['last']>) =>
+    `${formatCairoDateTime(item.contactedAt)} · ${item.agent} · ${resultLabel(item.result, queue.actions)}`
+  const check = async (mode: 'call' | 'whatsapp' | 'log', url?: string) => {
+    if (checking) return false
+    const tab = mode === 'whatsapp' ? window.open('about:blank', '_blank') : null
+    if (tab) tab.opener = null
+    setChecking(true)
+    try {
+      const res = await fetch(`/api/retention/contacts?customerId=${encodeURIComponent(card.id)}`, { cache: 'no-store' })
+      if (!res.ok) throw new Error('contact check failed')
+      const { last: current }: { last: Card['last'] } = await res.json()
+      if (current && (current.id !== last?.id || Date.now() - Date.parse(current.contactedAt) < 48 * 3600000 ||
+        Date.parse(current.nextCallAt || '') > Date.now() || queue.actions.find(a => a.key === current.result)?.stopFollowUp)) {
+        const due = current.nextCallAt ? `\nالموعد التالي: ${formatCairoDateTime(current.nextCallAt)}` : ''
+        if (!window.confirm(`آخر تواصل: ${describe(current)}${due}\nهل تريد المتابعة؟`)) {
+          setLast(current)
+          setLogging(null)
+          tab?.close()
+          return false
+        }
+        setLast(current)
+      }
+      if (mode === 'whatsapp' && url) {
+        if (!tab) {
+          toast.error('اسمح بفتح نافذة واتساب ثم أعد المحاولة')
+          return false
+        }
+        tab.location.replace(url)
+        setLogging('whatsapp')
+      } else if (mode === 'call') window.location.href = `tel:${card.phone}`
+      else setLogging('call')
+      return true
+    } catch {
+      tab?.close()
+      toast.error('تعذر التحقق من آخر تواصل. أعد المحاولة قبل الاتصال.')
+      return false
+    } finally {
+      setChecking(false)
+    }
+  }
   // Quick message from the card: lines needing data we don't have here (favourite product) are dropped;
   // the drawer builds the full message.
   const openComplaint = card.complaints.find((c) => c.status !== 'closed')
@@ -128,16 +177,19 @@ function QueueCard({
         </div>
         <div className="flex items-center gap-1.5">
           {card.phone && (
-            <a href={`tel:${card.phone}`} className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-sm font-medium" dir="ltr">
+            <a href={`tel:${card.phone}`} onClick={e => { e.preventDefault(); void check('call') }} className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-emerald-800 text-sm font-medium" dir="ltr">
               📞 {card.phone}
             </a>
           )}
           {wa && (
-            <a href={wa} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-green-50 border border-green-300 text-green-800 text-sm font-medium" title="فتح واتساب برسالة جاهزة">
+            <a href={wa} onClick={e => { e.preventDefault(); void check('whatsapp', wa) }} target="_blank" rel="noreferrer" className="px-2.5 py-1 rounded-lg bg-green-50 border border-green-300 text-green-800 text-sm font-medium" title="فتح واتساب برسالة جاهزة">
               💬 واتساب
             </a>
           )}
         </div>
+      </div>
+      <div className={`rounded p-2 text-sm ${last ? 'bg-amber-50' : 'bg-gray-50'}`}>
+        {checking ? 'جاري التحقق...' : last ? `آخر تواصل: ${describe(last)}` : 'لا يوجد تواصل مسجل'}
       </div>
       <div className="flex flex-wrap gap-3 text-xs text-gray-700">
         <span>⏳ <b>{card.days}</b> يوم بدون طلب</span>
@@ -161,13 +213,15 @@ function QueueCard({
         </div>
       )}
 
-      <CustomerDetails customerId={card.id} name={card.name} phone={card.phone} days={card.days} audience="cs" messages={queue.messages} agent={agent} />
+      <CustomerDetails customerId={card.id} name={card.name} phone={card.phone} days={card.days} audience="cs" messages={queue.messages} agent={agent} onWhatsApp={url => check('whatsapp', url)} />
       {logging ? (
         <div className="border-t border-gray-100 pt-2">
-          <ContactLogger customerId={card.id} agent={agent} actions={queue.actions} onLogged={() => onLogged(card.id)} />
+          <ContactLogger key={logging} customerId={card.id} agent={agent} actions={queue.actions} lastId={last?.id ?? null}
+            whatsapp={logging === 'whatsapp'} onLogged={() => onLogged(card.id)} />
+          <button className="text-sm underline" onClick={() => setLogging(null)}>إلغاء</button>
         </div>
       ) : (
-        <button type="button" onClick={() => setLogging(true)} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700">
+        <button type="button" disabled={checking} onClick={() => void check('log')} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700">
           ✅ تسجيل الإجراء
         </button>
       )}
@@ -184,6 +238,14 @@ export default function RetentionQueuePage() {
   const [bucket, setBucket] = useState<number | null>(null)
   const [search, setSearch] = useState('')
   const [showAll, setShowAll] = useState(false)
+  const [tab, setTab] = useState('المطلوب')
+  const [refresh, setRefresh] = useState(0)
+
+  useEffect(() => {
+    if (!queue || queue.error) return
+    const count = queue.bucketCounts.reduce((total, n) => total + n, 0)
+    window.dispatchEvent(new CustomEvent('retention-count', { detail: count }))
+  }, [queue])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -236,9 +298,9 @@ export default function RetentionQueuePage() {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">🔁 Retention</h1>
-          <p className="text-sm text-gray-600 mt-1">عملاء توقفوا عن الطلب، مرتّبون حسب القيمة ثم التأخر عن عادتهم. سجّل الإجراء بعد كل تواصل لتختفي البطاقة من القائمة.</p>
+          <p className="text-sm text-gray-600 mt-1">راجع آخر تواصل قبل الاتصال. بعد التسجيل ستجد العميل في سجل المتابعة حتى يحين موعده التالي.</p>
         </div>
-        <button type="button" onClick={load} disabled={loading} className="px-3 py-1.5 rounded-lg bg-white border border-gray-300 text-sm hover:bg-gray-50 disabled:opacity-50">
+        <button type="button" onClick={() => tab === 'المطلوب' ? void load() : setRefresh(n => n + 1)} disabled={loading} className="px-3 py-1.5 rounded-lg bg-white border border-gray-300 text-sm hover:bg-gray-50 disabled:opacity-50">
           🔄 تحديث
         </button>
       </div>
@@ -255,6 +317,12 @@ export default function RetentionQueuePage() {
           )}
           {queue.error && <div className="p-3 rounded-lg bg-red-50 border border-red-300 text-red-800 text-xs">تعذّر تحميل جزء من البيانات: {queue.error}</div>}
 
+          <nav className="flex gap-2 flex-wrap">
+            {['المطلوب', 'سجل المتابعة', 'نتائجي والفريق'].map(label =>
+              <button key={label} aria-pressed={tab === label} className={`rounded-lg px-3 py-2 ${tab === label ? 'bg-indigo-700 text-white' : 'bg-white border'}`} onClick={() => setTab(label)}>{label}</button>)}
+          </nav>
+          {tab !== 'المطلوب' ? <Activity agent={agent} actions={queue.actions} report={tab === 'نتائجي والفريق'} refresh={refresh} /> : queue.paused ?
+            <p>المتابعة متوقفة من الإعدادات.</p> : <>
           <div className="flex flex-wrap gap-3 text-sm">
             <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">✅ تم اليوم (الفريق): <b>{queue.doneToday}</b></span>
             {agent && <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">أنا: <b>{queue.doneTodayByAgent[agent] || 0}</b></span>}
@@ -300,6 +368,7 @@ export default function RetentionQueuePage() {
           {queue.instashopExcluded > 0 && (
             <div className="text-[11px] text-gray-400">لا تشمل القائمة {queue.instashopExcluded} عميل Instashop.</div>
           )}
+          </>}
         </>
       )}
     </div>
