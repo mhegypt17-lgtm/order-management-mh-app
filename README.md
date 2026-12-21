@@ -91,6 +91,12 @@ Action, agent and customer filters are local to the log. Success uses resolved
 actions, not unique customers; pending actions are excluded. Only the admin
 outcomes report includes recovered sales.
 
+Select active CS accounts under **Admin → Settings → Retention → فريق المتابعة**
+and save. The team starts empty; no automatic enrolment. The roster controls
+the employee filter, daily totals and CS/admin results, not contact history.
+Selections use profile IDs. Existing contacts store names, so renaming an
+account does not rewrite historical records and agents should have distinct names.
+
 **One-time setup:** run `data/retention-contacts-migration.sql` in Supabase (new
 table `retention_contacts`). Until then the pages work but calls cannot be
 logged, and say so.

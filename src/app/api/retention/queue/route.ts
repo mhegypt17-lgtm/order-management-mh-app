@@ -23,6 +23,7 @@ import {
   type QueueCandidate,
 } from '@/lib/retentionQueue'
 import { overdueRatio } from '@/lib/retentionView'
+import { retentionAgentNames } from '@/lib/retentionAgents'
 
 // The CS "Retention" list. Limited on purpose: only what is needed to decide
 // who to call and why — no revenue totals, no health breakdowns.
@@ -61,10 +62,11 @@ export async function GET() {
 
     const staging = await readRetentionStaging(retention)
     const rows = [...staging.byStage[1], ...staging.byStage[2], ...staging.byStage[3]]
-    const [contacts, recent] = await Promise.all([
+    const [contacts, recent, agents] = await Promise.all([
       readRowsIn<Pick<ContactDbRow, 'id' | 'customerId' | 'contactedAt' | 'agent' | 'result' | 'nextCallAt'>>(
         'retention_contacts', 'customerId', rows.map(r => r.id), 'id,customerId,contactedAt,agent,result,nextCallAt', 'id'),
       readContactsSince(new Date(now - 36 * 3_600_000).toISOString()),
+      retentionAgentNames(retention.agentIds),
     ])
 
     const tableReady = !isMissingTable(contacts.error) && !recent.tableMissing
@@ -74,12 +76,13 @@ export async function GET() {
     const queue = buildQueue(retention.enabled === false ? [] : candidates, config, now)
 
     const today = cairoDateString()
-    const doneToday = recent.rows.filter((c) => cairoDateString(c.contactedAt) === today)
+    const doneToday = recent.rows.filter((c) => agents.includes(c.agent) && cairoDateString(c.contactedAt) === today)
     const byAgent: Record<string, number> = {}
     for (const c of doneToday) byAgent[c.agent] = (byAgent[c.agent] || 0) + 1
 
     return NextResponse.json({
       tableReady,
+      agents,
       paused: retention.enabled === false,
       error: staging.error,
       config,

@@ -279,6 +279,7 @@ function makeDb(tables, { missing = [], failUpdate = [] } = {}) {
 }
 
 const retentionCfg = {
+  agentIds: ['rana'],
   enabled: true,
   stage1: { days: 30 }, stage2: { days: 60 }, stage3: { days: 90 },
   queue: { minStage: 1, minSpend: 0, dailySize: 25 },
@@ -292,6 +293,7 @@ const omsData = (extra = {}) => ({
 
 function baseTables() {
   return {
+    profiles: [{ id: 'rana', name: 'Rana', role: 'cs', isActive: true }],
     customers: [
       { id: 'c1', customerName: 'One Late', phone: '01011', doNotFollowUp: false, followUpSnoozeUntil: null, wallet: 0, status: 'active' },
       { id: 'c2', customerName: 'Two Called', phone: '01022', doNotFollowUp: false, followUpSnoozeUntil: null },
@@ -316,11 +318,62 @@ function baseTables() {
 }
 
 function modules(db, extra = {}) {
+  const retentionAgents = load('src/lib/retentionAgents.ts', { '@/lib/supabase-admin': { getSupabaseAdmin: () => db } })
+  extra = { '@/lib/retentionAgents': retentionAgents, ...extra }
   const retentionData = load('src/lib/retentionData.ts', { '@/lib/supabase': { supabase: db }, '@/lib/pagedRead': paged, '@/lib/retentionView': view })
   return { retentionData, base: { '@/lib/supabase': { supabase: db }, '@/lib/omsData': omsData(), '@/lib/retentionData': retentionData, '@/lib/retentionQueue': queue, '@/lib/retentionView': view, '@/lib/cairoTime': cairo, 'next/server': { NextResponse: { json: (body, o = {}) => ({ body, status: o.status || 200 }) } }, 'next/cache': { revalidateTag() {} }, ...extra } }
 }
 
 // ───────────────────────── queue API ─────────────────────────
+test('Retention settings: admin can replace or clear the roster but not add an inactive or non-CS user', async () => {
+  const tables = baseTables()
+  tables.profiles.push({ id: 'admin', role: 'admin', isActive: true }, { id: 'former', role: 'cs', isActive: false })
+  const db = makeDb(tables)
+  const saved = []
+  class NextResponse {
+    static json(body, { status } = {}) { return { body, status } }
+  }
+  const route = load('src/app/api/order-settings/route.ts', modules(db, {
+    'next/server': { NextResponse },
+    'next/cache': { unstable_noStore() {}, revalidateTag() {} },
+    '@/lib/admin-guard': { requireAdmin: async req => req.admin ? {} : new NextResponse() },
+    '@/lib/customerIntelligence': {},
+    '@/lib/supabase': { supabase: { from: () => ({ upsert: async row => { saved.push(row.retention.agentIds); return {} } }) } },
+  }).base)
+  const save = (agentIds, admin = true) => route.PATCH({ admin, json: async () => ({ retention: { ...retentionCfg, agentIds } }) })
+  assert.ok(await save(['rana'], false) instanceof NextResponse)
+  assert.equal((await save(['admin'])).status, 400)
+  assert.equal((await save(['former'])).status, 400)
+  assert.equal((await save(['rana'])).status, 200)
+  assert.equal((await save([])).status, 200)
+  assert.deepEqual(saved, [['rana'], []])
+})
+
+test('Only selected, active CS accounts count, including agents with zero calls; history remains intact', async () => {
+  const tables = baseTables()
+  tables.profiles.push(
+    { id: 'mai', name: 'Mai', role: 'cs', isActive: true },
+    { id: 'other', name: 'Other', role: 'cs', isActive: true },
+    { id: 'admin', name: 'Admin', role: 'admin', isActive: true },
+    { id: 'former', name: 'Former', role: 'cs', isActive: false },
+  )
+  tables.retention_contacts = ['Rana', 'Other', 'Admin', 'Former'].map((agent, i) => ({
+    id: `x${i}`, customerId: i === 2 ? 'c1' : 'c2', agent, contactedAt: new Date().toISOString(), result: 'answered',
+  }))
+  const get = async agentIds => {
+    const settings = { retention: { ...retentionCfg, agentIds } }
+    const mods = modules(makeDb(tables), { '@/lib/omsData': omsData({ readOrderSettings: async () => settings }) })
+    return (await load('src/app/api/retention/queue/route.ts', mods.base).GET()).body
+  }
+  const team = await get(['mai', 'rana', 'admin', 'former'])
+  assert.deepEqual(plain(team.agents), ['Mai', 'Rana'])
+  assert.equal(team.doneToday, 1)
+  assert.deepEqual(plain(team.doneTodayByAgent), { Rana: 1 })
+  assert.equal(team.winback.find(c => c.id === 'c1').last.agent, 'Admin')
+  assert.equal((await get([])).doneToday, 0)
+  assert.deepEqual(plain((await get(undefined)).agents), [])
+})
+
 test('Queue API: lists inactive customers with limited fields; service lane first; active customers excluded', async () => {
   const tables = baseTables()
   const db = makeDb(tables)

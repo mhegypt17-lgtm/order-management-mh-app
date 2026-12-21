@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import { requireAdmin, isValidRole } from '@/lib/admin-guard'
+import { activeCsAgents } from '@/lib/retentionAgents'
+import { readOrderSettings } from '@/lib/omsData'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -10,6 +12,12 @@ export async function GET(request: NextRequest) {
   try {
     const guard = await requireAdmin(request)
     if (guard instanceof NextResponse) return guard
+
+    if (request.nextUrl.searchParams.get('retention') === '1') {
+      const [agents, settings] = await Promise.all([activeCsAgents(), readOrderSettings()])
+      const selected = settings.retention?.agentIds || []
+      return NextResponse.json({ agents, selected: agents.filter(a => selected.includes(a.id)).map(a => a.id) })
+    }
 
     const supabaseAdmin = getSupabaseAdmin()
 

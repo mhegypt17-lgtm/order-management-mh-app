@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import toast from 'react-hot-toast'
+import { supabase } from '@/lib/supabase'
 import {
   sanitizeQueueConfig,
   sanitizeMessages,
@@ -21,6 +22,12 @@ import {
   DEFAULT_CUSTOMER_INTELLIGENCE_CONFIG,
   type CustomerIntelligenceConfig,
 } from '@/lib/customerIntelligence'
+
+async function adminHeaders() {
+  const { data } = await supabase.auth.getSession()
+  if (!data.session) throw new Error('انتهت الجلسة، سجّل الدخول من جديد')
+  return { Authorization: `Bearer ${data.session.access_token}`, 'Content-Type': 'application/json' }
+}
 
 type SectionKey =
   | 'orderReceivers'
@@ -132,6 +139,23 @@ export default function OrderSettingsView() {
   const [megaOrderThreshold, setMegaOrderThreshold] = useState(3000)
   const [savingMegaOrderThreshold, setSavingMegaOrderThreshold] = useState(false)
   const [retention, setRetention] = useState<RetentionConfig>(DEFAULT_RETENTION_CONFIG)
+  const [agents, setAgents] = useState<{ id: string; name: string }[] | null>(null)
+  const [agentError, setAgentError] = useState(false)
+  useEffect(() => {
+    async function loadAgents() {
+      try {
+        const res = await fetch('/api/admin/users?retention=1', { headers: await adminHeaders(), cache: 'no-store' })
+        if (!res.ok) throw new Error('Failed to load CS agents')
+        const data = await res.json()
+        setAgents(data.agents)
+        setRetention(prev => ({ ...prev, agentIds: data.selected }))
+      } catch (error) {
+        console.error(error)
+        setAgentError(true)
+      }
+    }
+    void loadAgents()
+  }, [])
   const [savingRetention, setSavingRetention] = useState(false)
   const [ciConfig, setCiConfig] = useState<CustomerIntelligenceConfig>(DEFAULT_CUSTOMER_INTELLIGENCE_CONFIG)
   const [savingCiConfig, setSavingCiConfig] = useState(false)
@@ -217,7 +241,7 @@ export default function OrderSettingsView() {
             messages: sanitizeMessages(data.settings.retention.messages),
             actions: sanitizeActions(data.settings.retention.actions),
           }
-          setRetention(merged)
+          setRetention(prev => ({ ...merged, agentIds: prev.agentIds }))
         }
         if (data.settings?.customerIntelligence) {
           const src = data.settings.customerIntelligence
@@ -1126,6 +1150,23 @@ export default function OrderSettingsView() {
           </span>
         </label>
 
+        <fieldset className="rounded-xl border p-3 space-y-2">
+          <legend className="font-bold text-emerald-900">فريق المتابعة</legend>
+          <p className="text-sm">تظهر نتائج الموظفين المختارين فقط في التقارير والفلاتر وإجمالي الفريق. إلغاء الاختيار لا يحذف سجل العميل.</p>
+          {agentError ? <p role="alert" className="text-red-700">تعذر تحميل الموظفين. حدّث الصفحة قبل الحفظ.</p>
+            : !agents ? <p>جاري تحميل الموظفين...</p> : <div className="flex flex-wrap gap-4">
+              {agents.map(a => <label key={a.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={retention.agentIds?.includes(a.id) ?? false} onChange={e => {
+                  const ids = retention.agentIds || []
+                  setRetention({ ...retention, agentIds: e.target.checked ? [...ids, a.id] : ids.filter(id => id !== a.id) })
+                }} />
+                {a.name}
+              </label>)}
+              {!retention.agentIds?.length && <span className="text-amber-800">لم يتم اختيار أي موظف للتقارير.</span>}
+            </div>}
+          <Link className="text-sm text-indigo-700 underline" href="/admin/settings/users">إدارة حسابات خدمة العملاء</Link>
+        </fieldset>
+
         {/* Stage cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {([1, 2, 3] as const).map((n) => {
@@ -1332,19 +1373,19 @@ export default function OrderSettingsView() {
 
         <div className="flex justify-end">
           <button
-            disabled={savingRetention}
+            disabled={savingRetention || !agents}
             onClick={async () => {
               setSavingRetention(true)
               try {
                 const res = await fetch('/api/order-settings', {
                   method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: await adminHeaders(),
                   body: JSON.stringify({ retention }),
                 })
-                if (!res.ok) throw new Error('failed')
+                if (!res.ok) throw new Error((await res.json()).error || 'تعذر حفظ إعدادات المتابعة')
                 toast.success('تم حفظ إعدادات المتابعة')
-              } catch {
-                toast.error('تعذر حفظ إعدادات المتابعة')
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : 'تعذر حفظ إعدادات المتابعة')
               } finally {
                 setSavingRetention(false)
               }

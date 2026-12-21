@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { unstable_noStore as noStore, revalidateTag } from 'next/cache'
 import { supabase } from '@/lib/supabase'
+import { requireAdmin } from '@/lib/admin-guard'
+import { activeCsAgents } from '@/lib/retentionAgents'
 import {
   AgentNoticeRecord,
   LookupValueRecord,
@@ -254,6 +256,13 @@ export async function PATCH(request: NextRequest) {
     // Handle retention (inactive customer follow-up) configuration.
     // Persisted as JSON in the `retention` column of `order_settings`.
     if (body.retention && typeof body.retention === 'object') {
+      const guard = await requireAdmin(request)
+      if (guard instanceof NextResponse) return guard
+      const agentIds: unknown = body.retention.agentIds ?? settings.retention?.agentIds ?? []
+      if (!Array.isArray(agentIds) || agentIds.some(id => typeof id !== 'string' || !id.trim()) ||
+          (await activeCsAgents(agentIds)).length !== agentIds.length) {
+        return NextResponse.json({ error: 'اختر موظفين نشطين من خدمة العملاء فقط، ثم أعد المحاولة' }, { status: 400 })
+      }
       const ASSIGNEES = new Set(['auto', 'رنا', 'مى', 'ميرنا', 'أمل'])
       const ACTIONS   = new Set(['off', 'notify', 'task'])
       const sanitizeStage = (s: any, fallbackDays: number, fallbackCooldown: number) => ({
@@ -263,6 +272,7 @@ export async function PATCH(request: NextRequest) {
         cooldownDays: Math.max(0, Math.floor(Number(s?.cooldownDays) || fallbackCooldown)),
       })
       ;(nextSettings as any).retention = {
+        agentIds,
         enabled: body.retention.enabled !== false,
         stage1: sanitizeStage(body.retention.stage1, 30, 14),
         stage2: sanitizeStage(body.retention.stage2, 60, 21),

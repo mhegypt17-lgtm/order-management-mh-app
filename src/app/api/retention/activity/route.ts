@@ -42,12 +42,6 @@ export async function GET(req: NextRequest) {
     if (error) throw new Error(error)
     const names = new Map(customers.rows.map(c => [c.id, c]))
     const threshold = (settings.retention || DEFAULT_RETENTION_CONFIG).stage1.days
-    const first = new Map<string, number>()
-    for (const c of selected) {
-      if (c.daysInactive != null && c.daysInactive >= threshold && !first.has(c.customerId)) {
-        first.set(c.customerId, c.daysInactive - threshold)
-      }
-    }
     // A later agent's action ends attribution even outside the selected dates.
     const contacts = [...read.rows, ...later.rows.map(c => ({ ...c, result: '', agent: '', reason: null,
       offer: null, stage: null, segment: null, spendAtContact: null }))]
@@ -65,7 +59,8 @@ export async function GET(req: NextRequest) {
         : due > now ? 'انتظار' : 'مستحق'
       return { id: c.id, customerId: c.customerId, name: customer?.customerName || '', phone: customer?.phone || '',
         agent: c.agent, contactedAt: c.contactedAt, result: c.result, reason: c.reason, note: c.note,
-        firstInPeriodDelay: first.get(c.customerId), nextCallAt: c.nextCallAt, status, reached, outcome }
+        delay: c.daysInactive != null && c.daysInactive >= threshold ? c.daysInactive - threshold : null,
+        nextCallAt: c.nextCallAt, status, reached, outcome }
     }))
   } catch (error) {
     console.error('[retention] activity', error)

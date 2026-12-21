@@ -1,6 +1,7 @@
 import { headers } from 'next/headers'
 import Link from 'next/link'
 import { readContactsSince, readOrdersSince } from '@/lib/retentionData'
+import { retentionAgentNames } from '@/lib/retentionAgents'
 import { readOrderSettings } from '@/lib/omsData'
 import {
   WIN_WINDOW_DAYS,
@@ -70,12 +71,15 @@ export default async function RetentionOutcomesPage() {
 
   const settings = await readOrderSettings()
   const actions = sanitizeActions((settings.retention as any)?.actions)
-  const contactsRead = await readContactsSince(sinceISO)
-  const contacts = contactsRead.rows.map((c) => ({ ...c, spendAtContact: c.spendAtContact != null ? Number(c.spendAtContact) : null }))
+  const agents = await retentionAgentNames(settings.retention?.agentIds)
+  const contactsRead = agents.length ? await readContactsSince(sinceISO) : { rows: [], tableMissing: false, error: null }
+  const contacts = contactsRead.rows.filter(c => agents.includes(c.agent))
   const ordersRead = contacts.length
     ? await readOrdersSince(contacts.map((c) => c.customerId), sinceISO)
     : { rows: [], error: null }
-  const evaluated = evaluateContacts(contacts, ordersRead.rows, now, WIN_WINDOW_DAYS, actions)
+  // Keep other agents' contacts as attribution boundaries, never as team results.
+  const evaluated = evaluateContacts(contactsRead.rows, ordersRead.rows, now, WIN_WINDOW_DAYS, actions)
+    .filter(c => agents.includes(c.agent))
 
   const total = summarize(evaluated, () => 'all')[0]
   const customers = new Set(contacts.map((c) => c.customerId)).size
@@ -98,6 +102,7 @@ export default async function RetentionOutcomesPage() {
         </Link>
       </div>
 
+      {!agents.length && <p className="text-amber-800">اختر فريق المتابعة من إعدادات Retention لعرض النتائج.</p>}
       {contactsRead.tableMissing && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
           جدول سجل المكالمات غير موجود — شغّل <code>data/retention-contacts-migration.sql</code> في Supabase، ثم ابدأ تسجيل المكالمات من «قائمة الاتصال».

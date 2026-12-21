@@ -20,19 +20,19 @@ type Entry = {
   reached: boolean
   outcome: Outcome
   status: string
-  firstInPeriodDelay?: number
+  delay: number | null
 }
 
 const percent = (n: number, total: number) => total ? `${Math.round(100 * n / total)}%` : '—'
 
-function Results({ rows, agent }: { rows: Entry[]; agent: string }) {
-  const names = Array.from(new Set([agent, ...rows.map(r => r.agent)])).filter(Boolean)
+function Results({ rows, agent, names }: { rows: Entry[]; agent: string; names: string[] }) {
   const reasons = new Map<string, number>()
   const attempts = new Map<string, number>()
   const delays = new Map<string, number>()
   const daily = new Map<string, number>()
   for (const row of rows) {
-    if (row.firstInPeriodDelay != null) delays.set(row.customerId, row.firstInPeriodDelay)
+    // Newest first, so the earliest selected team contact wins.
+    if (row.delay != null) delays.set(row.customerId, row.delay)
     if (row.result !== 'whatsapp_sent') {
       const day = cairoDateString(row.contactedAt)
       daily.set(day, (daily.get(day) || 0) + 1)
@@ -78,8 +78,8 @@ function Results({ rows, agent }: { rows: Entry[]; agent: string }) {
   )
 }
 
-export default function Activity({ agent, actions, report, refresh }: {
-  agent: string; actions: ContactAction[]; report: boolean; refresh: number
+export default function Activity({ agent, agents, actions, report, refresh }: {
+  agent: string; agents: string[]; actions: ContactAction[]; report: boolean; refresh: number
 }) {
   const [to, setTo] = useState(() => cairoDateString())
   const [from, setFrom] = useState(() => addDays(to, -6))
@@ -124,12 +124,12 @@ export default function Activity({ agent, actions, report, refresh }: {
       </form>
       <p className="text-gray-600">الفترة المعروضة: {range.from} — {range.to}</p>
       {error ? <p role="alert" className="text-red-700">{error}</p> : !rows ? <p>جاري التحميل...</p> : report ?
-        <Results rows={rows} agent={agent} /> : <>
+        <Results rows={rows.filter(r => agents.includes(r.agent))} agent={agent} names={agents} /> : <>
           <div className="flex flex-wrap gap-2">
             <input className="border rounded p-2" placeholder="اسم العميل أو رقم الهاتف" type="search" value={query} onChange={e => setQuery(e.target.value)} />
             <select aria-label="الموظف" className="border rounded p-2" value={employee} onChange={e => setEmployee(e.target.value)}>
-              <option value="">كل الموظفين</option>
-              {Array.from(new Set(rows.map(r => r.agent))).map(a => <option key={a}>{a}</option>)}
+              <option value="">كل السجل</option>
+              {agents.map(a => <option key={a}>{a}</option>)}
             </select>
             <select aria-label="الإجراء" className="border rounded p-2" value={action} onChange={e => setAction(e.target.value)}>
               <option value="">كل الإجراءات</option>

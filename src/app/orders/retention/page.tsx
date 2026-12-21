@@ -37,6 +37,7 @@ type Card = {
 }
 
 type Queue = {
+  agents: string[]
   paused: boolean
   tableReady: boolean
   error: string | null
@@ -277,8 +278,10 @@ export default function RetentionQueuePage() {
         bucketCounts,
         service: q.service.filter((c) => c.id !== id),
         winback: q.winback.filter((c) => c.id !== id),
-        doneToday: q.doneToday + 1,
-        doneTodayByAgent: { ...q.doneTodayByAgent, [agent]: (q.doneTodayByAgent[agent] || 0) + 1 },
+        doneToday: q.doneToday + Number(q.agents.includes(agent)),
+        doneTodayByAgent: q.agents.includes(agent)
+          ? { ...q.doneTodayByAgent, [agent]: (q.doneTodayByAgent[agent] || 0) + 1 }
+          : q.doneTodayByAgent,
       }
     })
 
@@ -321,11 +324,12 @@ export default function RetentionQueuePage() {
             {['المطلوب', 'سجل المتابعة', 'نتائجي والفريق'].map(label =>
               <button key={label} aria-pressed={tab === label} className={`rounded-lg px-3 py-2 ${tab === label ? 'bg-indigo-700 text-white' : 'bg-white border'}`} onClick={() => setTab(label)}>{label}</button>)}
           </nav>
-          {tab !== 'المطلوب' ? <Activity agent={agent} actions={queue.actions} report={tab === 'نتائجي والفريق'} refresh={refresh} /> : queue.paused ?
+          {!queue.agents.length && <p className="text-amber-800">لم تحدد الإدارة فريق المتابعة بعد. اختر الموظفين في إعدادات Retention لعرض النتائج.</p>}
+          {tab !== 'المطلوب' ? <Activity agent={agent} agents={queue.agents} actions={queue.actions} report={tab === 'نتائجي والفريق'} refresh={refresh} /> : queue.paused ?
             <p>المتابعة متوقفة من الإعدادات.</p> : <>
           <div className="flex flex-wrap gap-3 text-sm">
             <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">✅ تم اليوم (الفريق): <b>{queue.doneToday}</b></span>
-            {agent && <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">أنا: <b>{queue.doneTodayByAgent[agent] || 0}</b></span>}
+            {queue.agents.includes(agent) && <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">أنا: <b>{queue.doneTodayByAgent[agent] || 0}</b></span>}
             <span className="px-3 py-1 rounded-lg bg-white border border-gray-200">المتبقي في القائمة: <b>{queue.bucketCounts.reduce((s, c) => s + c, 0)}</b></span>
           </div>
 

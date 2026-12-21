@@ -453,6 +453,7 @@ export interface RetentionStageConfig {
 }
 
 export interface RetentionConfig {
+  agentIds?: string[]
   /** Master switch — when false the whole retention engine stays silent. */
   enabled?: boolean
   stage1: RetentionStageConfig
