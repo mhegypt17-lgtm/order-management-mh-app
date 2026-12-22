@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { calculateComplaintAnalytics, type ComplaintAnalyticsRecord } from '@/lib/complaintAnalytics'
-import { cairoDateString, cairoFirstDayOfMonth, addDays, formatCairoDateTime } from '@/lib/cairoTime'
+import { cairoDateString, cairoFirstDayOfMonth, formatCairoDateTime } from '@/lib/cairoTime'
+import DashboardTrends from '@/components/admin/DashboardTrends'
 import FeedbackSummaryWidget from '@/components/FeedbackSummaryWidget'
 import { useCatalogues } from '@/lib/useCatalogues'
 import { resolveCatalogueKey } from '@/lib/catalogue'
@@ -61,15 +62,6 @@ function pct(value: number, total: number) {
   return Number(((value / total) * 100).toFixed(1))
 }
 
-function getRecentDates(days: number) {
-  const arr: string[] = []
-  const today = cairoDateString()
-  for (let i = days - 1; i >= 0; i -= 1) {
-    arr.push(addDays(today, -i))
-  }
-  return arr
-}
-
 export default function DashboardPage() {
   const [isLoading, setIsLoading] = useState(true)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
@@ -96,7 +88,7 @@ export default function DashboardPage() {
   const [viewMode, setViewMode] = useState<'simple' | 'advanced'>('simple')
   // LOB (catalogue) filter — client-side only, over the same already-fetched
   // /api/orders response. 'all' means no filtering (existing behavior).
-  const { catalogues, activeCatalogues } = useCatalogues()
+  const { catalogues, activeCatalogues, loading: loadingCatalogues } = useCatalogues()
   const [catalogueFilter, setCatalogueFilter] = useState<string>('all')
 
   // Lifetime "Business Overview" aggregates (avg order interval / avg order
@@ -372,22 +364,6 @@ export default function DashboardPage() {
       .map(([reason, v]) => ({ reason, ...v, rate: pct(v.count, cancelledOrders) }))
       .sort((a, b) => b.count - a.count)
 
-    const dailyDates = getRecentDates(14)
-    const daily = dailyDates.map((day) => {
-      const dayOrders = filtered.filter((o) => o.orderDate === day)
-      return {
-        day,
-        orders: dayOrders.length,
-        // Daily revenue trend uses delivered-only, matching the KPI card above
-        // and the daily ops email. Booked-but-not-yet-delivered value is not
-        // revenue and would double-count once the order actually ships.
-        revenue: dayOrders
-          .filter((o) => o.orderStatus === 'تم')
-          .reduce((sum, o) => sum + Number(o.orderTotal || 0), 0),
-      }
-    })
-    const maxDailyOrders = Math.max(...daily.map((d) => d.orders), 1)
-
     return {
       totalOrders,
       totalRevenue,
@@ -406,8 +382,6 @@ export default function DashboardPage() {
       topProducts,
       receiverPerformance,
       cancellationDetails,
-      daily,
-      maxDailyOrders,
     }
   }, [filtered])
 
@@ -524,6 +498,15 @@ export default function DashboardPage() {
         </div>
       </div>
 
+      <DashboardTrends from={dateFrom} to={dateTo} filter={catalogueFilter} catalogues={catalogues}
+        loading={isLoading || loadingCatalogues} refresh={lastUpdated} />
+
+      {orders.length >= 1000 && (
+        <p role="alert" className="rounded-lg bg-amber-50 text-amber-900 p-3 text-sm">
+          اتجاهات الأداء أعلاه تشمل كل الطلبات. قد تتوقف تفاصيل الطلبات أدناه عند ١٠٠٠ طلب؛ اختر فترة أقصر لمراجعة التفاصيل.
+        </p>
+      )}
+
       {/* ── Business Overview — lifetime aggregates, independent of the date
           filter above (precomputed nightly, see business_intelligence_summary).
           Toggle switches avg-order-value / avg-orders-per-customer to the
@@ -593,7 +576,7 @@ export default function DashboardPage() {
         <KpiCard title="متوسط قيمة الطلب" value={`${analytics.avgOrderValue.toFixed(0)} ج.م`} tone="blue" subtitle="Revenue / Delivered" />
         <KpiCard title="نسبة الإتمام" value={`${analytics.completionRate}%`} tone="emerald" subtitle={`${analytics.completedOrders} طلب تم`} />
         <KpiCard title="نسبة الإلغاء" value={`${analytics.cancellationRate}%`} tone="orange" subtitle={`${analytics.cancelledOrders} طلب لاغي`} />
-        <KpiCard title="عملاء نشطين" value={analytics.uniqueCustomers.toLocaleString()} tone="purple" subtitle="عدد العملاء الفريدين" />
+        <KpiCard title="عملاء بجميع الحالات" value={analytics.uniqueCustomers.toLocaleString()} tone="purple" subtitle="يشمل الطلبات الملغاة وغير المسلّمة" />
         <KpiCard title="عملاء بحالة تحذير" value={customerStatusStats.warning.toLocaleString()} tone="orange" subtitle="بحاجة للمتابعة" />
         <KpiCard title="عملاء موقوفون" value={customerStatusStats.suspended.toLocaleString()} tone="red" subtitle="احتيال / مشاكل كبرى" />
         <KpiCard
@@ -896,28 +879,6 @@ export default function DashboardPage() {
 
       {viewMode === 'advanced' && (
         <>
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        <section className="xl:col-span-2 bg-white rounded-lg border border-gray-200 p-4">
-          <h2 className="font-bold text-gray-900 mb-3">اتجاه الطلبات اليومي (آخر 14 يوم)</h2>
-          <div className="overflow-x-auto">
-            <div className="min-w-[620px] flex items-end gap-2 h-52 pt-4">
-              {analytics.daily.map((d) => {
-                const heightPct = (d.orders / analytics.maxDailyOrders) * 100
-                return (
-                  <div key={d.day} className="flex-1 flex flex-col items-center gap-2">
-                    <div
-                      className="w-full bg-red-500/80 hover:bg-red-600 rounded-t transition-all"
-                      style={{ height: `${Math.max(heightPct, 4)}%` }}
-                      title={`${d.day} - ${d.orders} طلب - ${d.revenue.toLocaleString()} ج.م`}
-                    />
-                    <div className="text-[10px] text-gray-500" dir="ltr">{d.day.slice(5)}</div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        </section>
-
         <section className="bg-white rounded-lg border border-gray-200 p-4">
           <h2 className="font-bold text-gray-900 mb-3">توزيع حالة الطلب</h2>
           <div className="flex items-center justify-center py-2">
@@ -929,8 +890,6 @@ export default function DashboardPage() {
             <Legend label="لاغي" value={analytics.byOrderStatus['لاغي']} color="bg-red-500" />
           </div>
         </section>
-      </div>
-
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         <section className="bg-white rounded-lg border border-gray-200 p-4">
           <h2 className="font-bold text-gray-900 mb-3">مصدر العملاء</h2>

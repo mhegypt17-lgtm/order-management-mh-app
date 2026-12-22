@@ -193,6 +193,23 @@ Saves before the order is ready, or with no line change, are not flagged. Origin
 order 131126online1 (a quantity raised after the branch issued the receipt).
 Logic: `src/lib/lateEdit.ts`. Tests: `node --test scripts/late-edit-alert.test.cjs`.
 
+### Admin dashboard trends
+
+Run [dashboard-trends.sql](./data/dashboard-trends.sql) once in Supabase SQL
+Editor before deployment. The admin-only RPC returns a single aggregate for
+the dashboard dates and catalogue, never customer IDs or order details.
+It uses daily bars up to 45 days, calendar weeks through 120 days, and
+months thereafter (maximum date difference 400 days). Hover or tap bars
+for values; selecting a channel in the sales chart isolates that series.
+
+Revenue and active buyers use delivered orders by order date. Buyer averages
+exclude unidentified orders. Complaint rate counts delivered orders linked
+to at least one ticket, once per order. Target units use Cairo delivery dates
+and exclude branch receivers. Monthly retention divides returning buyers in
+the selected days by all buyers in the previous calendar month, applying
+the same channel filter to both. Partial months are labelled. The first
+month's denominator may therefore use data before the selected start date.
+
 ### Chat reactions
 
 Run [chat-reactions-migration.sql](./data/chat-reactions-migration.sql) once in
