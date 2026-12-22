@@ -193,6 +193,16 @@ Saves before the order is ready, or with no line change, are not flagged. Origin
 order 131126online1 (a quantity raised after the branch issued the receipt).
 Logic: `src/lib/lateEdit.ts`. Tests: `node --test scripts/late-edit-alert.test.cjs`.
 
+### Chat reactions
+
+Run [chat-reactions-migration.sql](./data/chat-reactions-migration.sql) once in
+Supabase SQL Editor before deploying. Requires `chat_messages`, `profiles`
+and the `supabase_realtime` publication. No changes to existing messages.
+Use ☺＋ to react, choose another emoji to change it, or the same one to remove it.
+Hover over a count for names, or tap it to see the list. Reactions are read
+only for the current message window while chat is open, then updated via
+Realtime without polling or generating unread messages.
+
 ### Order mentions in the chat
 
 Typing `#` in the chat composer opens a picker of today's and yesterday's orders

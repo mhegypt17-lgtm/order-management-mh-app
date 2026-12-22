@@ -6,6 +6,7 @@ import toast from 'react-hot-toast'
 import type { User } from '@/lib/auth'
 import { supabase } from '@/lib/supabase'
 import { useVisibilityPoll } from '@/hooks/useVisibilityPoll'
+import { CHAT_EMOJIS, useChatReactions } from '@/hooks/useChatReactions'
 import {
   ASK_IN_CHAT_EVENT,
   activeMention,
@@ -116,6 +117,15 @@ function roleBadge(role: ChatMessage['role']) {
 export default function ChatButton({ user }: ChatButtonProps) {
   const [open, setOpen] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const reactions = useChatReactions(open, messages, user.id)
+  const [pickerMessage, setPickerMessage] = useState<string | null>(null)
+  const reactionPickerRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (pickerMessage) reactionPickerRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [pickerMessage])
+  useEffect(() => {
+    if (!open) setPickerMessage(null)
+  }, [open])
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [replyTo, setReplyTo] = useState<ChatMessage | null>(null)
@@ -300,7 +310,7 @@ export default function ChatButton({ user }: ChatButtonProps) {
         throw new Error(j?.error || 'failed')
       }
       const data = await res.json()
-      setMessages((prev) => [...prev, data.message])
+      setMessages(prev => prev.some(m => m.id === data.message.id) ? prev : [...prev, data.message].slice(-MAX_MESSAGES))
       knownIdsRef.current.add(data.message.id)
       setText('')
       setPicked([])
@@ -460,6 +470,7 @@ export default function ChatButton({ user }: ChatButtonProps) {
             </button>
           </div>
 
+          {reactions.error && <p role="alert" className="text-xs bg-amber-50 text-amber-900 px-3 py-1">تعذر تحديث التفاعلات. أعد فتح المحادثة للمحاولة.</p>}
           {/* Messages */}
           <div
             ref={listRef}
@@ -474,6 +485,9 @@ export default function ChatButton({ user }: ChatButtonProps) {
               messages.map((m) => {
                 const mine = m.role === user.role && m.author === user.name
                 const badge = roleBadge(m.role)
+                const votes = reactions.rows.get(m.id)?.reactions || {}
+                const selected = votes[user.id]?.emoji
+                const picking = pickerMessage === m.id
                 return (
                   <div
                     key={m.id}
@@ -524,11 +538,44 @@ export default function ChatButton({ user }: ChatButtonProps) {
                       <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
                         {renderMessageText(m.text, { role: user.role, mine, onOpen: () => setOpen(false) })}
                       </p>
-                      <div
-                        className={`text-[10px] mt-1 ${mine ? 'text-red-100' : 'text-gray-400'}`}
-                      >
-                        {formatTime(m.createdAt)}
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        <span className={`text-[10px] ${mine ? 'text-red-100' : 'text-gray-500'}`}>{formatTime(m.createdAt)}</span>
+                        <button type="button" aria-label="إضافة تفاعل" title="إضافة تفاعل"
+                          aria-expanded={picking} onClick={() => setPickerMessage(picking ? null : m.id)}
+                          className="rounded-full bg-white/90 text-gray-700 px-1.5 py-0.5 text-xs hover:bg-amber-100">☺＋</button>
+                        {CHAT_EMOJIS.map(emoji => {
+                          const names = Object.values(votes).filter(v => v.emoji === emoji).map(v => v.name)
+                          if (!names.length) return null
+                          const label = names.join('، ')
+                          return (
+                            <button key={emoji} type="button" title={label} aria-label={`${emoji} ${label}`}
+                              aria-expanded={picking} onClick={() => setPickerMessage(picking ? null : m.id)}
+                              className={`rounded-full border px-1.5 py-0.5 text-xs text-gray-900 ${selected === emoji ? 'bg-blue-100 border-blue-500' : 'bg-white border-gray-200'}`}>
+                              {emoji} {names.length}
+                            </button>
+                          )
+                        })}
                       </div>
+                      {picking && (
+                        <div ref={reactionPickerRef} className="mt-1 rounded-xl border bg-white text-gray-800 p-1.5" onKeyDown={e => {
+                          if (e.key === 'Escape') setPickerMessage(null)
+                        }}>
+                          <div className="flex flex-wrap gap-1">
+                            {CHAT_EMOJIS.map(emoji => (
+                              <button key={emoji} type="button" disabled={!!reactions.saving}
+                                aria-pressed={selected === emoji} title={selected === emoji ? 'إزالة التفاعل' : 'تفاعل'}
+                                className={`rounded-lg p-1 text-lg hover:bg-gray-100 disabled:opacity-50 ${selected === emoji ? 'bg-blue-100' : ''}`}
+                                onClick={() => { setPickerMessage(null); void reactions.react(m.id, emoji) }}>
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                          {Object.entries(votes).map(([id, vote]) => (
+                            <div key={id} className="text-xs px-1 py-0.5 break-words">{vote.emoji} {vote.name}</div>
+                          ))}
+                          {selected && <p className="text-[10px] text-gray-500">اضغط على نفس الرمز لإزالة تفاعلك</p>}
+                        </div>
+                      )}
                     </div>
                     {!mine && (
                       <button

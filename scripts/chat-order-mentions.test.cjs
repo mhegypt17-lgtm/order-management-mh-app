@@ -191,7 +191,7 @@ test('A message with an order token is stored as sent', async () => {
 })
 
 // ───────────────────────── chat panel (tiny hooks runtime) ─────────────────────────
-function mountChat({ role = 'cs' } = {}) {
+function mountChat({ role = 'cs', messages = [], reactionDb = {} } = {}) {
   const hooks = []
   let cursor = 0
   let dirty = false
@@ -225,7 +225,7 @@ function mountChat({ role = 'cs' } = {}) {
       posted.push(body)
       return respond(200, { message: { id: 'm1', role, author: 'Mai', text: body.text, createdAt: new Date().toISOString() } })
     }
-    if (url.startsWith('/api/chat')) return respond(200, { messages: [] })
+    if (url.startsWith('/api/chat')) return respond(200, { messages })
     return respond(404, {})
   }
   const win = {
@@ -233,6 +233,11 @@ function mountChat({ role = 'cs' } = {}) {
     addEventListener: (n, fn) => { listeners[n] = fn }, removeEventListener() {},
     setTimeout: (fn) => { fn(); return 0 },
   }
+  const supabase = { channel: () => ({ on() { return this }, subscribe() { return this } }), removeChannel() {}, ...reactionDb }
+  const toast = Object.assign(() => {}, { error() {}, success() {} })
+  const reactions = load('src/hooks/useChatReactions.ts', {
+    react, '@/lib/supabase': { supabase }, 'react-hot-toast': { default: toast },
+  })
   const Chat = load('src/components/ChatButton.tsx', {
     fetch: fetchMock,
     window: win,
@@ -243,7 +248,8 @@ function mountChat({ role = 'cs' } = {}) {
       'next/link': { __esModule: true, default: function Link() { return null } },
       'react-hot-toast': Object.assign(() => {}, { error() {}, success() {} }),
       '@/lib/auth': {},
-      '@/lib/supabase': { supabase: { channel: () => ({ on() { return this }, subscribe() { return this } }), removeChannel() {} } },
+      '@/lib/supabase': { supabase },
+      '@/hooks/useChatReactions': reactions,
       '@/hooks/useVisibilityPoll': { useVisibilityPoll() {} },
       '@/lib/chatOrders': chat,
     },
@@ -280,6 +286,55 @@ function mountChat({ role = 'cs' } = {}) {
   }
   return { settle, openPanel, type, key, textarea, options, fetches, posted, listeners, text, all, get tree() { return tree } }
 }
+
+test('Chat reactions: names on hover/tap, grouped counts, change/remove, and stale events ignored', async () => {
+  const other = { name: 'Rana', emoji: '👍' }
+  const votes = { u2: other }
+  let revision = 1
+  let listener
+  let reads = 0
+  const row = () => ({ message_id: 'm1', revision, reactions: structuredClone(votes) })
+  const h = mountChat({
+    messages: [{ id: 'm1', role: 'branch', author: 'Ali', text: 'ok', createdAt: new Date().toISOString() }],
+    reactionDb: {
+      channel: name => ({
+        on(_, filter, callback) { if (filter.table === 'chat_reactions') listener = callback; return this },
+        subscribe(fn) { if (name === 'chat-reactions-rt') fn('SUBSCRIBED'); return this },
+      }),
+      from: () => ({ select: () => ({ in: async () => { reads++; return { data: [row()] } } }) }),
+      rpc: (name, args) => ({ single: async () => {
+        assert.equal(name, 'set_chat_reaction')
+        assert.equal(args.p_message_id, 'm1')
+        if (args.p_emoji === null) delete votes.u1
+        else votes.u1 = { name: 'Mai', emoji: args.p_emoji }
+        revision++
+        return { data: row() }
+      } }),
+    },
+  })
+  await h.settle()
+  assert.equal(reads, 0)
+  await h.openPanel()
+  const button = label => h.all(h.tree, n => n.type === 'button' && h.text(n) === label)[0]
+  const click = async label => { button(label).props.onClick(); await h.settle() }
+  assert.equal(button('👍 1').props.title, 'Rana')
+  await click('👍 1')
+  assert.match(h.text(h.tree), /👍 Rana/)
+  await click('👍')
+  assert.equal(button('👍 2').props.title, 'Rana، Mai')
+  await click('👍 2')
+  await click('✅')
+  assert.equal(button('✅ 1').props.title, 'Mai')
+  const stale = row()
+  await click('✅ 1')
+  await click('✅')
+  listener({ eventType: 'UPDATE', new: stale })
+  await h.settle()
+  assert.equal(button('✅ 1'), undefined)
+  assert.equal(button('👍 1').props.title, 'Rana')
+  assert.equal(reads, 1)
+  assert.equal(h.posted.length, 0)
+})
 
 test('Chat: nothing about orders is read until "#" is typed; then one read fills the picker', async () => {
   const h = mountChat()
